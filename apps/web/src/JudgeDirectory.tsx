@@ -32,7 +32,7 @@ export function JudgeDirectory() {
     direction={params.get("direction") || "asc"} onClick={() => workspace.sort(key, "name", "asc")} />;
   async function exportCsv() {
     setError(undefined);
-    try { await downloadSheet(`/api/judge-directory/export?${queryString}`, `mist-deck-confirmed-${year}.csv`); }
+    try { await downloadSheet(`/api/judge-directory/export?${queryString}`, `mist-atlas-confirmed-${year}.csv`); }
     catch (cause) { setError(cause); }
   }
 

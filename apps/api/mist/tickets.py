@@ -211,7 +211,7 @@ def draft_response(draft, ticket):
 
 
 @router.get("/tickets/{id}/drafts", response_model=Page)
-def ticket_drafts(id: UUID, user=Depends(ticket_user), db=Depends(get_db)):
+def ticket_drafts(id: UUID, draft_id: UUID | None = None, user=Depends(ticket_user), db=Depends(get_db)):
     ticket = ticket_get(db, user, id)
     stmt = select(TicketDraft).where(TicketDraft.ticket_id == id)
     if not allowed(user, "ticket_approve"):
@@ -224,7 +224,14 @@ def ticket_drafts(id: UUID, user=Depends(ticket_user), db=Depends(get_db)):
             data["status"] = "superseded"
         return {**data, "author_name": author.full_name if author else "Organizer"}
 
-    return page(db, stmt.order_by(TicketDraft.created_at.desc(), TicketDraft.id.desc()), 1, 100, view)
+    result = page(db, stmt.order_by(TicketDraft.created_at.desc(), TicketDraft.id.desc()), 1, 100, view)
+    if draft_id and not any(item["id"] == str(draft_id) for item in result["items"]):
+        # Resolve deep links through the same visibility filter as the draft list.
+        linked = db.scalar(stmt.where(TicketDraft.id == draft_id))
+        if linked:
+            result["items"].append(view(linked))
+            result["page_size"] += 1
+    return result
 
 
 @router.post("/tickets/{id}/drafts", response_model=ObjectView)

@@ -156,6 +156,7 @@ def test_recruitment_respects_capacity_one_assignment_and_contact_reuse(director
     assert coverage(director, target) == 3
     assert ok(director.get("/api/judge-directory?event_year=2027"))["total"] == 3
     sheet = director.get("/api/judge-directory/export?event_year=2027")
+    assert sheet.headers["content-disposition"] == "attachment; filename=mist-atlas-confirmed-2027.csv"
     assert "Sample Judge 3" not in sheet.text
     duplicate = submit(director, other, name="Sample Judge 0", address="sample-0@example.org")
     assert duplicate["judge_id"] == records[0]["judge_id"]

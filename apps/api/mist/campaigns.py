@@ -8,12 +8,13 @@ from fastapi import APIRouter, Depends, Query, File, UploadFile, Response
 from sqlalchemy import select, func
 from .db import get_db, now
 from .assignments import lock_assignments
-from .recruitment import contact_suppressed, email_contacts, outreach_block
+from .recruitment import RESPONSE_THANKS_PREFIX, contact_suppressed, email_contacts, outreach_block
 from .models import *
 from .schemas import CampaignIn, ObjectView, Page, Failure
 from .auth import require, current_user, allowed, fail, COMPETITIONS_ROLES
 from .services import *
 from .ticket_flow import ForwardRequest, check_forward_recipient, forward_request, text_value
+from .inbox import notify
 
 router = APIRouter(prefix="/api")
 MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
@@ -54,15 +55,20 @@ def attachments_for(db, campaign_id):
     ]
 
 
-def source_campaign_id(db, message):
+def outbound_source(db, message):
     seen = set()
     while message and message.id not in seen:
         seen.add(message.id)
-        if message.related_campaign_recipient_id:
-            recipient = db.get(Recipient, message.related_campaign_recipient_id)
-            return recipient.campaign_id if recipient else None
-        message = db.get(Outbound, message.forwarded_from_id) if message.forwarded_from_id else None
+        if message.related_campaign_recipient_id or not message.forwarded_from_id:
+            return message
+        message = db.get(Outbound, message.forwarded_from_id)
     return None
+
+
+def source_campaign_id(db, message):
+    source = outbound_source(db, message)
+    recipient = db.get(Recipient, source.related_campaign_recipient_id) if source and source.related_campaign_recipient_id else None
+    return recipient.campaign_id if recipient else None
 
 
 @router.get("/campaigns", response_model=Page)
@@ -296,12 +302,16 @@ def transition(
             fail("invalid_state", f"{action} requires {required[action]} status.")
         if action == "submit":
             campaign.status = "pending_approval"
+            notify(db, "campaign_approval_requested", "Campaign submitted", campaign.name, f"/campaigns/{id}")
         elif action == "approve":
             campaign.status, campaign.approved_by, campaign.approved_at = (
                 "approved",
                 user.id,
                 now(),
             )
+            if campaign.created_by != user.id:
+                notify(db, "campaign_approved", "Campaign approved", campaign.name,
+                       f"/campaigns/{id}", recipient_user_id=campaign.created_by)
         elif action == "queue":
             competition = db.get(PilotCompetition, campaign.pilot_competition_id) if campaign.pilot_competition_id else None
             for rec in db.scalars(select(Recipient).where(Recipient.campaign_id == id)):
@@ -433,16 +443,18 @@ def forward_message(id: UUID, data: ForwardRequest, user=Depends(require("outbox
     ticket = get(db, Ticket, original.related_ticket_id) if original.related_ticket_id else None
     if ticket:
         check_forward_recipient(db, ticket, user, address)
-    campaign_id = source_campaign_id(db, original)
+    source = outbound_source(db, original)
+    campaign_id = source_campaign_id(db, source)
+    outreach_email = campaign_id is not None or (source is not None and source.idempotency_key.startswith(RESPONSE_THANKS_PREFIX))
     note = text_value(data.note)
     key, existing = forward_request(db, "forward", user.id, data.request_id, original.id, address, note)
     if existing:
-        if campaign_id is not None and existing.status == "cancelled" and existing.last_error == "Do not contact":
+        if outreach_email and existing.status == "cancelled" and existing.last_error == "Do not contact":
             fail("outreach_blocked", "This recipient is marked Do not contact.", 409)
         return {**serialize(existing), "attachments": attachments_for(db, campaign_id)}
-    suppressed = campaign_id is not None and contact_suppressed(db, address)
+    suppressed = outreach_email and contact_suppressed(db, address)
     if not suppressed:
-        blocked = outreach_block(db, None, address, check_identity=campaign_id is not None)
+        blocked = outreach_block(db, None, address, check_identity=outreach_email)
         if blocked:
             fail("outreach_blocked", blocked, 409)
     subject = original.subject if original.subject.lower().startswith("fwd:") else f"Fwd: {original.subject}"

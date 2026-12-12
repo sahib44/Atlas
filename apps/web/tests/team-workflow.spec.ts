@@ -117,12 +117,15 @@ test("shared heads receive judge alerts and chair clears judges only after backu
   await logout();
   await login("chair@example.com");
   await page.goto("/judges");
+  const confirmedDownload = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export CSV", exact: true }).click();
+  expect((await confirmedDownload).suggestedFilename()).toBe("mist-atlas-confirmed-2027.csv");
   await page.getByRole("button", { name: "More filters", exact: true }).click();
   await page.getByRole("button", { name: "Clear all judges", exact: true }).click();
   await page.getByRole("button", { name: "Yes, continue", exact: true }).click();
   const download = page.waitForEvent("download");
   await page.getByRole("button", { name: "Save backup and continue", exact: true }).click();
-  expect((await download).suggestedFilename()).toContain("mist-deck-judges-backup");
+  expect((await download).suggestedFilename()).toBe("mist-atlas-judges-backup.csv");
   await page.getByLabel("Chair or director password").fill("incorrect-password");
   await page.getByRole("dialog").getByRole("button", { name: "Clear all judges", exact: true }).click();
   await expect(page.getByRole("dialog")).toContainText("Your password is incorrect.");

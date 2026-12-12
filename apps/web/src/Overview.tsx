@@ -8,6 +8,7 @@ import {
 import { useData, Page, Row, can, label, date, type Department } from "./api";
 import { useUser } from "./App";
 import { UnreadMarker } from "./Inbox";
+import { approvalWorkspace } from "./Approvals";
 import { Coverage, JudgeCoverage, tournamentPath, useTournament } from "./CompetitionCoverage";
 import {
   Heading, Panel, Loading, ErrorBox, Empty, Badge, Pagination, JsonDetails, Modal,
@@ -142,11 +143,12 @@ export function Dashboard() {
   const showCompetitions = can(user, "judges");
   const showCampaigns = can(user, "campaigns");
   const showDirectory = showCompetitions || can(user, "imports");
-  const canReviewJudges = can(user, "recruitment_review");
+  const approvals = approvalWorkspace(user);
+  const standaloneJudgeReviews = !approvals && can(user, "recruitment_review");
+  const approvalCount = useData<{ pending_count: number }>(approvals?.to === "/approvals" ? "/approvals?page_size=1" : "/submissions?page_size=1", !!approvals);
   const tournament = useTournament(showDirectory);
   const directorySummary = useData<{ confirmed: number }>(`/judge-directory/summary?event_year=${tournament.year}`, showDirectory && tournament.year !== null);
-  const recruitmentSummary = useData<{ requests: number }>(`/recruitment/summary?event_year=${tournament.year}`, canReviewJudges && tournament.year !== null);
-  const judgeRequestsHref = `/recruitment?view=requests${tournament.year === null ? "" : `&event_year=${tournament.year}`}`;
+  const recruitmentSummary = useData<{ requests: number }>(`/recruitment/summary?event_year=${tournament.year}`, standaloneJudgeReviews && tournament.year !== null);
   const competitionParams = new URLSearchParams({ page_size: "4" });
   if (tournament.year !== null) competitionParams.set("event_year", String(tournament.year));
   const competitions = useData<PreviewPage<CompetitionPreview>>(`/competitions?${competitionParams}`, showCompetitions && !tournament.isPending && !tournament.error);
@@ -163,7 +165,8 @@ export function Dashboard() {
     { link: "/tickets?view=open", label: "Open tickets", icon: LifeBuoy, value: metrics.get("/tickets?view=open")?.value },
     { link: competitionsHref, label: tournament.year ? `Competitions · ${tournament.year}` : "Competitions", icon: FolderKanban, value: showCompetitions ? competitions.data?.total : undefined },
   ].filter(card => card.value !== undefined);
-  const availableActions = actionLinks.filter(item => metrics.has(item.link));
+  const availableActions = actionLinks.filter(item => metrics.has(item.link)
+    && (!approvals || item.link !== "/campaigns?status=pending_approval"));
   const flaggedActions = availableActions.filter(item => (metrics.get(item.link)?.value ?? 0) > 0);
   const draftCount = metrics.get("/campaigns?status=draft")?.value;
   const queuedCount = metrics.get("/outbox?status=queued")?.value;
@@ -188,10 +191,17 @@ export function Dashboard() {
       ))}
     </section>}
 
-    {(canReviewJudges || availableActions.length > 0) && <Panel className="overview-action-panel" title="Action required">
-      <ErrorBox error={recruitmentSummary.error} />
+    {(approvals || standaloneJudgeReviews || availableActions.length > 0) && <Panel className="overview-action-panel" title="Action required">
+      <ErrorBox error={approvalCount.error || recruitmentSummary.error} />
       <div className="overview-action-list">
-        {canReviewJudges && <Link className="overview-action" to={judgeRequestsHref}>
+        {approvals && <Link className="overview-action" to={approvals.to}>
+          <ShieldCheck size={17} aria-hidden="true" />
+          <span>{approvals.to === "/approvals" ? "Pending approvals" : "My submissions awaiting review"}</span>
+          <strong>{approvalCount.data?.pending_count ?? "—"}</strong>
+          <ArrowRight size={15} aria-hidden="true" />
+        </Link>}
+        {standaloneJudgeReviews && <Link className="overview-action"
+          to={`/recruitment?view=requests${tournament.year === null ? "" : `&event_year=${tournament.year}`}`}>
           <UserRoundPlus size={17} aria-hidden="true" />
           <span>Judge requests awaiting approval</span><strong>{recruitmentSummary.data?.requests ?? "—"}</strong>
           <ArrowRight size={15} aria-hidden="true" />
@@ -203,7 +213,7 @@ export function Dashboard() {
             <ArrowRight size={15} aria-hidden="true" />
           </Link>
         ))}
-        {!canReviewJudges && !flaggedActions.length && <p className="overview-clear"><Check size={17} aria-hidden="true" /> No items flagged for review in this overview.</p>}
+        {!approvals && !standaloneJudgeReviews && !flaggedActions.length && <p className="overview-clear"><Check size={17} aria-hidden="true" /> No items flagged for review in this overview.</p>}
       </div>
     </Panel>}
 

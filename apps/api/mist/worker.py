@@ -128,6 +128,8 @@ def deliver_account_email(db, id, worker_id):
 
 
 def deliver(db, id, worker_id):
+    from .recruitment import RESPONSE_THANKS_PREFIX, contact_suppressed, outreach_block, response_thanks_delivery
+
     initial = db.get(Outbound, id)
     if not initial:
         return
@@ -135,9 +137,10 @@ def deliver(db, id, worker_id):
         deliver_account_email(db, id, worker_id)
         return
     campaign, rec = None, None
-    if initial.related_campaign_recipient_id or initial.forwarded_from_id:
+    response_thanks = initial.idempotency_key.startswith(RESPONSE_THANKS_PREFIX)
+    if response_thanks or initial.related_campaign_recipient_id or initial.forwarded_from_id:
         lock_assignments(db)
-    if initial.related_campaign_recipient_id or (initial.forwarded_from_id and not initial.related_ticket_id):
+    if response_thanks or initial.related_campaign_recipient_id or (initial.forwarded_from_id and not initial.related_ticket_id):
         # Keep newly committed contact preferences visible through the provider call.
         lock_contact_writes(db)
     ticket = db.scalar(select(Ticket).where(Ticket.id == initial.related_ticket_id).with_for_update()) if initial.related_ticket_id else None
@@ -159,22 +162,25 @@ def deliver(db, id, worker_id):
     merged_contact = judge is not None and judge.merged_into_id is not None
     blocked = ""
     suppressed = False
-    if (campaign and campaign.status != "cancelled") or msg.forwarded_from_id:
-        from .recruitment import contact_suppressed, outreach_block
+    if response_thanks:
+        blocked = response_thanks_delivery(db, msg)
+    elif (campaign and campaign.status != "cancelled") or msg.forwarded_from_id:
+        outreach_email = campaign is not None
+        if msg.forwarded_from_id and not outreach_email and not msg.related_ticket_id:
+            from .campaigns import outbound_source
 
-        campaign_email = campaign is not None
-        if msg.forwarded_from_id and not campaign_email and not msg.related_ticket_id:
-            from .campaigns import source_campaign_id
-
-            campaign_email = source_campaign_id(db, msg) is not None
+            source = outbound_source(db, msg)
+            outreach_email = source is not None and (
+                source.related_campaign_recipient_id is not None or source.idempotency_key.startswith(RESPONSE_THANKS_PREFIX)
+            )
         competition = db.get(PilotCompetition, campaign.pilot_competition_id) if campaign and campaign.pilot_competition_id else None
         judge_id = rec.judge_id if rec else None
         suppression_judge_id = None if merged_contact else judge_id
-        suppressed = campaign_email and contact_suppressed(db, msg.recipient_email, suppression_judge_id)
+        suppressed = outreach_email and contact_suppressed(db, msg.recipient_email, suppression_judge_id)
         if not suppressed:
             blocked = outreach_block(db, competition, msg.recipient_email, judge_id,
                                      campaign.allow_declined_outreach if campaign else False, campaign.event_year if campaign else None,
-                                     check_identity=campaign_email)
+                                     check_identity=outreach_email)
     if suppressed or blocked or (campaign and campaign.status == "cancelled") or merged_contact:
         msg.status = "cancelled"
         if suppressed:
@@ -185,7 +191,7 @@ def deliver(db, id, worker_id):
             msg.last_error = blocked or "Campaign cancelled"
         if rec:
             rec.status, rec.failure_reason = "cancelled", msg.last_error
-        if suppressed:
+        if suppressed or response_thanks:
             audit(
                 db, None, "message.delivery_cancelled", msg, f"Sandbox delivery cancelled: {msg.last_error}",
                 after={"status": msg.status, "reason": msg.last_error},

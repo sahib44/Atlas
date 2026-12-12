@@ -160,6 +160,12 @@ class PilotStatusIn(Input):
     status: Literal["to_contact", "awaiting_response", "accepted", "declined"]
 
 
+class RecruitmentResponseIn(Input):
+    status: Literal["accepted", "declined"]
+    version: datetime
+    request_id: UUID
+
+
 class PilotDeleteIn(Input):
     confirmed_first: bool
     confirmed_second: bool

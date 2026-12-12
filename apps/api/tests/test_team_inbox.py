@@ -71,7 +71,7 @@ def test_direct_recipients_are_validated_deduplicated_and_saved_only_on_request(
     assert director.get("/api/saved-lists").status_code == 404
 
 
-def test_reply_marks_only_related_competition_and_read_clears_shared_alerts(director):
+def test_reply_marks_related_competition_until_opened_independently_of_bell(director):
     competitions = ok(director.get("/api/competitions?category_slug=arts"))["items"]
     first, other = [p for p in competitions if not p["is_pilot"]][:2]
     nomination = ok(director.post(f"/api/competitions/{first['id']}/judges", json={"name": "Unread Judge", "email": "unread@example.org", "qualifications": "Event adjudicator"}))
@@ -92,8 +92,10 @@ def test_reply_marks_only_related_competition_and_read_clears_shared_alerts(dire
     assert len(conversation["messages"]) == 2
     assert conversation["unread_count"] == 1
     notification = ok(director.get("/api/notifications"))["items"][0]
+    assert notification["href"] == f"/campaigns/conversations/judges/{nomination['judge_id']}"
     ok(director.post(f"/api/notifications/{notification['id']}/read"))
-    assert ok(director.get("/api/notifications"))["unread_count"] == 1
+    assert ok(director.get("/api/notifications"))["unread_count"] == 0
+    assert ok(director.get(f"/api/competitions/{first['id']}"))["unread_count"] == 1
     ok(director.post(f"/api/conversations/judges/{nomination['judge_id']}/read", json={"read_through": conversation["read_through"]}))
     assert ok(director.get(f"/api/competitions/{first['id']}"))["unread_count"] == 0
     assert ok(director.get("/api/notifications"))["unread_count"] == 0
@@ -174,7 +176,7 @@ def test_failed_recipient_notification_identifies_exact_email(director):
     detail = ok(director.get(f"/api/campaigns/{item['id']}"))
     assert detail["status"] == "partially_failed"
     assert detail["failed_recipients"][0]["recipient_email"] == "fails@example.com"
-    alerts = ok(director.get("/api/notifications"))["items"]
+    alerts = [item for item in ok(director.get("/api/notifications"))["items"] if item["kind"] == "delivery_failed"]
     assert len(alerts) == 1
     assert "fails@example.com" in alerts[0]["body"]
     assert "Failed Person" in alerts[0]["title"]

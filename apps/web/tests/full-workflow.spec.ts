@@ -166,11 +166,18 @@ test("organizer imports, reviews, campaigns, and resolves a support ticket", asy
     ).not.toContainText("{{");
   }
   await page.getByRole("button", { name: "Submit for approval" }).click();
-  await page.locator(".sidebar").getByRole("link", { name: "Overview", exact: true }).click();
-  await page.getByRole("link", { name: /Campaigns awaiting approval/ }).click();
-  await expect(page).toHaveURL(/\/campaigns\?status=pending_approval$/);
+  await expect(page.getByText("Awaiting approval", { exact: true }).first()).toBeVisible();
+  await page.goto("/campaigns?status=pending_approval");
   await expect(page.getByRole("combobox", { name: "Campaign status" })).toHaveValue("pending_approval");
-  await page.locator(`a[href="/campaigns/${campaignId}"]`).click();
+  await expect(page.locator(`a[href="/campaigns/${campaignId}"]`)).toBeVisible();
+  await page.locator(".sidebar").getByRole("link", { name: "Overview", exact: true }).click();
+  await page.getByRole("link", { name: /My submissions awaiting review/ }).click();
+  await expect(page).toHaveURL("/my-submissions");
+  const submissions = page.getByRole("region", { name: "Submission records" });
+  await submissions.getByRole("button", { name: "Campaigns", exact: true }).click();
+  await submissions.getByRole("button", { name: new RegExp("Arts invitation " + stamp) }).click();
+  await page.getByRole("link", { name: "Open campaign", exact: true }).click();
+  await expect(page).toHaveURL(`/campaigns/${campaignId}`);
   await expect(page.getByText("Awaiting approval", { exact: true }).first()).toBeVisible();
   await expect(page.getByRole("button", { name: "Approve campaign", exact: true })).toHaveCount(0);
   const denied = await page.request.post(`/api/campaigns/${campaignId}/approve`, { headers: mutationHeaders });

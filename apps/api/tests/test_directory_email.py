@@ -76,6 +76,7 @@ def test_directory_tracks_competition_response_qualification_and_sheet_order(dir
     backup = ok(director.post("/api/judge-directory/clear/prepare"))
     response = director.get(backup["download_url"])
     assert response.status_code == 200
+    assert response.headers["content-disposition"].startswith("attachment; filename=mist-atlas-judges-backup-")
     sheet = [row for row in csv.DictReader(io.StringIO(response.content.decode("utf-8-sig")))
              if row["Competition"] == "2D Art"]
     assert [row["Name"] for row in sheet] == ["First Sample", "Second Sample"]

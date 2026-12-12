@@ -24,7 +24,8 @@ test("chair reviews a member's candidate from the overview before confirmation a
     await page.getByLabel("Password", { exact: true }).fill(password);
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Operations overview" })).toBeVisible();
-    await expect(page.getByRole("link", { name: /Judge requests awaiting approval/ })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: /Pending approvals/ })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: /My submissions awaiting review/ })).toBeVisible();
     // Use the existing catalog and create a disposable pilot for an independent roster.
     const compResponse = await chair.post("/api/competitions", {
       headers: { "X-MIST-Request": "1" },
@@ -46,11 +47,15 @@ test("chair reviews a member's candidate from the overview before confirmation a
     await expect(page.getByText("Pending chair approval", { exact: true })).toBeVisible();
     const candidateId = new URL(page.url()).searchParams.get("candidate");
     expect((await readJson(chair, "/notifications")).items.some((item: any) => item.href.includes(candidateId))).toBe(true);
-    const reviewQueue = chairPage.getByRole("link", { name: /Judge requests awaiting approval/ });
+    const reviewQueue = chairPage.getByRole("link", { name: /Pending approvals/ });
     await expect(reviewQueue).toContainText(/[1-9]\d*/);
     await reviewQueue.click();
-    await expect(chairPage).toHaveURL(/\/recruitment\?view=requests&event_year=2027/);
-    await chairPage.getByRole("button", { name: "Nadia Sample", exact: true }).click();
+    await expect(chairPage).toHaveURL("/approvals");
+    const records = chairPage.getByRole("region", { name: "Approval records" });
+    await records.getByRole("button", { name: "Judges", exact: true }).click();
+    await records.getByRole("button", { name: /Nadia Sample/ }).click();
+    await chairPage.getByRole("link", { name: "Open nomination", exact: true }).click();
+    await expect(chairPage).toHaveURL(`/recruitment?event_year=2027&candidate=${candidateId}`);
     await chairPage.getByRole("button", { name: "Approve request", exact: true }).click();
     await expect(chairPage.getByRole("link", { name: "Start Outreach" })).toBeVisible();
     await expect(chairPage).toHaveURL(/stage=approved/);
