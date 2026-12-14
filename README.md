@@ -24,8 +24,25 @@ no SMTP credentials, email provider SDKs, domain lookups, or tracking pixels.
 
 ## Screenshots and demos
 
-![MIST Deck operations overview in light mode](docs/screenshots/dashboard.png)
+### MIST Atlas · Local development previews
 
+These screens show work ahead of `main` using fictional records in an isolated sandbox.
+
+**Operations overview** shows pending reviews and competition coverage.
+
+![Atlas dashboard with six pending approvals, campaign drafts and confirmed judge counts](docs/screenshots/atlas-overview.png)
+
+**Lead approvals** keeps the review queue visible while the Lead checks a nomination.
+
+![Competitions Lead reviewing a Science Fair judge nomination beside the pending queue](docs/screenshots/atlas-approvals.png)
+
+**Ask Atlas** matches eligible nominees in Recruitment. The organizer opens the campaign to review the invitation before saving a draft.
+
+![Round Ask Atlas launcher and open assistant showing two eligible Short Film judges and the Open campaign link](docs/screenshots/atlas-assistant.png)
+
+### Earlier screenshots and demos
+
+- [Light mode overview](docs/screenshots/dashboard.png)
 - [Dark mode overview](docs/screenshots/dashboard-dark.png) · [Tablet layout](docs/screenshots/tablet.png)
 - [Judge recruitment and chair review](docs/screenshots/recruitment.png) · [Recruitment in dark mode](docs/screenshots/recruitment-dark.png)
 - [Arts competition coverage](docs/screenshots/arts-coverage.png) · [Official judge slots](docs/screenshots/competition-slots.png) · [Confirmed judge directory](docs/screenshots/judge-directory.png)
