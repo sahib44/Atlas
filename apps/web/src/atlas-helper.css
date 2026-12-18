@@ -1,0 +1,97 @@
+button.atlas-launcher, dialog.atlas-helper {
+  --atlas-bottom: max(20px, env(safe-area-inset-bottom));
+  --atlas-right: max(20px, env(safe-area-inset-right));
+  position: fixed;
+  right: var(--atlas-right);
+}
+button.atlas-launcher {
+  z-index: 8;
+  bottom: var(--atlas-bottom);
+  padding: 0;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  box-shadow: 0 4px 16px var(--shadow);
+}
+button.atlas-launcher[aria-expanded="true"] {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+button.atlas-launcher:focus-visible, dialog.atlas-helper textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+dialog.atlas-helper {
+  top: auto;
+  left: auto;
+  bottom: calc(var(--atlas-bottom) + 61px);
+  width: min(415px, 100vw - 2 * var(--atlas-right));
+  max-height: calc(100dvh - var(--atlas-bottom) - 81px - env(safe-area-inset-top));
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  margin: 0;
+  padding: 0;
+  border-radius: 5px;
+  box-shadow: 0 15px 46px #0003;
+  font-size: 14px;
+}
+:root dialog.atlas-helper::backdrop { background: transparent; backdrop-filter: none; }
+dialog.atlas-helper > header { margin: 0; padding: 10px 14px; }
+.atlas-helper > header h2 { font-size: 16px; line-height: 1.2; margin: 0; }
+.atlas-helper .atlas-caption {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: .09em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+dialog.atlas-review { width: min(846px, 100vw - 2 * var(--atlas-right)); }
+.atlas-columns { display: grid; grid-template-columns: minmax(0, 1fr); }
+.atlas-review .atlas-columns { grid-template-columns: minmax(215px, .78fr) minmax(0, 1.34fr); }
+.atlas-columns > section { min-width: 0; padding: 16px; }
+.atlas-columns h3 { margin: 0 0 7px; font-size: 14px; }
+.atlas-columns p { margin: 0 0 12px; line-height: 1.5; white-space: pre-wrap; }
+.atlas-question { border-left: 2px solid var(--accent); padding-left: 8px; }
+.atlas-conversation p a { display: block; margin-top: 6px; }
+.atlas-prompts { margin-bottom: 12px; }
+.atlas-prompts button, .atlas-invite summary {
+  display: block;
+  padding: 4px 0;
+  font-size: 12px;
+  text-align: left;
+  color: var(--accent);
+  cursor: pointer;
+  min-height: 0;
+}
+.atlas-prompts button, .atlas-prompts button:hover { background: transparent; border: 0; }
+.atlas-prompts button:hover, .atlas-invite summary:hover { text-decoration: underline; }
+.atlas-conversation .field { margin: 0 0 8px; }
+.atlas-conversation label { color: var(--muted); font-size: 12px; }
+.atlas-conversation textarea { padding: 8px; min-height: 75px; background: var(--canvas); border-radius: 3px; }
+.atlas-controls, .atlas-person { display: flex; align-items: center; justify-content: space-between; gap: 9px; }
+.atlas-controls { flex-wrap: wrap; }
+.atlas-controls .atlas-caption { margin: 0; }
+.atlas-controls small { color: var(--muted); flex: 1; min-width: 120px; }
+.atlas-controls .primary { border-radius: 3px; padding: 7px 12px; min-height: 32px; }
+.atlas-invite { background: color-mix(in srgb, var(--surface), var(--surface-soft) 40%); border-left: 1px solid var(--border); }
+.atlas-block { border-bottom: 1px solid var(--border); padding-bottom: 10px; margin-bottom: 11px; }
+.atlas-person { padding: 6px 0; }
+.atlas-person + .atlas-person { border-top: 1px solid var(--border); }
+.atlas-person span { color: var(--success-text); font-size: 12px; text-align: right; }
+.atlas-excluded span { color: var(--warning-text); }
+.atlas-invite summary { display: list-item; }
+@media (max-width: 680px) {
+  button.atlas-launcher, dialog.atlas-helper {
+    --atlas-bottom: max(12px, env(safe-area-inset-bottom));
+    --atlas-right: max(12px, env(safe-area-inset-right));
+  }
+  button.atlas-launcher { width: 44px; height: 44px; }
+  .atlas-review .atlas-columns { grid-template-columns: minmax(0, 1fr); }
+  .atlas-invite { border-left: none; border-top: 1px solid var(--border); }
+  .atlas-columns > section { padding: 12px; }
+  .atlas-conversation textarea { font-size: 16px; }
+  .atlas-review textarea { min-height: 52px; height: 60px; }
+  .atlas-review .atlas-columns p { margin-bottom: 8px; }
+}

@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Query, File, UploadFile, Response
 from sqlalchemy import select, func
 from .db import get_db, now
 from .assignments import lock_assignments
-from .recruitment import RESPONSE_THANKS_PREFIX, contact_suppressed, email_contacts, outreach_block
+from .recruitment import resolve_first_wave, RESPONSE_THANKS_PREFIX, contact_suppressed, email_contacts, outreach_block
 from .models import *
 from .schemas import CampaignIn, ObjectView, Page, Failure
 from .auth import require, current_user, allowed, fail, COMPETITIONS_ROLES
@@ -94,6 +94,8 @@ def create(data: CampaignIn, user=Depends(require("campaigns")), db=Depends(get_
     lock_assignments(db)
     if data.request_id:
         payload = data.model_dump(mode="json", exclude={"request_id"})
+        if data.first_wave_names is None:
+            payload.pop("first_wave_names", None)  # Preserve earlier request signatures.
         signature = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
         previous = db.get(CampaignCreation, (user.id, data.request_id))
         if previous:
@@ -111,6 +113,13 @@ def create(data: CampaignIn, user=Depends(require("campaigns")), db=Depends(get_
     if len(data.judge_ids) + len(data.recipients) > 5000:
         fail("recipient_limit", "Limit each campaign to 5000 contacts.")
     pilot = get(db, PilotCompetition, data.pilot_competition_id) if data.pilot_competition_id else None
+    if data.first_wave_names is not None:
+        if not pilot or not allowed(user, "judges") or data.recipients or data.allow_declined_outreach:
+            fail("invalid_first_wave", "Select approved nominees in Recruitment.")
+        wave = resolve_first_wave(db, pilot.name, data.first_wave_names)
+        if (wave["competition_id"] != str(pilot.id) or wave["unresolved"]
+                or {m["id"] for m in wave["matched"]} != set(map(str, data.judge_ids))):
+            fail("stale_first_wave", "The eligible judges changed. Check the names again in Recruitment.", 409)
     if pilot and pilot.deleted_at:
         fail("not_found", "Competition not found.", 404)
     judges = db.scalars(select(Judge).where(Judge.id.in_(data.judge_ids), Judge.merged_into_id.is_(None))).all()

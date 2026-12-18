@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { ArrowDownUp, ChevronLeft, ChevronRight, Mail, Phone, Search, SlidersHorizontal, X } from "lucide-react";
 import { useAction, useData, type Page, type Row } from "./api";
@@ -43,6 +43,37 @@ export function useJudgeWorkspace() {
 
 type Workspace = ReturnType<typeof useJudgeWorkspace>;
 
+export function useJudgeList(path: "/recruitment" | "/judge-directory", workspace: Workspace, filters: URLSearchParams) {
+  const results = useRef<HTMLElement>(null);
+  const [pageSize, setPageSize] = useState(0);
+  useLayoutEffect(() => {
+    const section = results.current!;
+    function fitRows() {
+      const header = section.querySelector("thead");
+      if (!header) return;
+      // Keep the row height stable across pages, including a partially filled last page.
+      const rowHeight = parseFloat(getComputedStyle(header).getPropertyValue("--judge-row-height"));
+      const top = header.getBoundingClientRect().bottom + window.scrollY;
+      const available = window.innerHeight - top - 60; // pagination and bottom spacing
+      setPageSize(Math.max(1, Math.min(100, Math.floor(available / rowHeight))));
+    }
+    const observer = new ResizeObserver(fitRows);
+    observer.observe(section);
+    window.addEventListener("resize", fitRows);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", fitRows);
+    };
+  }, []);
+  const list = useData<Page>(`${path}?${filters}&page_size=${pageSize}`, workspace.year !== null && pageSize > 0);
+  useEffect(() => {
+    if (!list.data) return;
+    const last = Math.max(1, Math.ceil(list.data.total / list.data.page_size));
+    if (workspace.page > last) workspace.change({ page: String(last) }, false);
+  }, [list.data, workspace.page, workspace.change]);
+  return { results, list };
+}
+
 export function WorkspaceFilters({ workspace, recruitment = false, extra }: { workspace: Workspace; recruitment?: boolean; extra?: ReactNode }) {
   const [advanced, setAdvanced] = useState(false);
   const { params, change, competition, category, options } = workspace;
@@ -54,10 +85,6 @@ export function WorkspaceFilters({ workspace, recruitment = false, extra }: { wo
         value={params.get("q") || ""} onChange={e => change({ q: e.target.value })} /></label>
       <CompetitionSelect value={competition} items={options.data?.competitions.filter(row => !category || row.category_slug === category) || []}
         onChange={value => change({ competition_id: value })} />
-      {recruitment && <select aria-label="Stage" value={params.get("stage") || ""} onChange={e => change({ stage: e.target.value })}>
-        <option value="">All Stages</option><option value="prospect">Prospect</option>
-        <option value="approved">Approved</option><option value="contacted">Contacted</option>
-      </select>}
       <button type="button" className="judge-filter-toggle" aria-label="More filters" aria-expanded={advanced}
         onClick={() => setAdvanced(!advanced)}><SlidersHorizontal size={18} /></button>
     </div>
@@ -104,9 +131,9 @@ export function CompetitionSelect({ value, items, onChange, required = false, id
   </select>;
 }
 
-export function JudgeMetric({ icon, label, value, color, onClick }: { icon: ReactNode; label: string; value: ReactNode; color?: string; onClick?: () => void }) {
+export function JudgeMetric({ icon, label, value, color, active, onClick }: { icon: ReactNode; label: string; value: ReactNode; color?: string; active?: boolean; onClick?: () => void }) {
   const contents = <><span className={`judge-metric-icon ${color || ""}`}>{icon}</span><span><strong>{value}</strong><small>{label}</small></span></>;
-  return onClick ? <button type="button" className="judge-metric" onClick={onClick}>{contents}</button> : <div className="judge-metric">{contents}</div>;
+  return onClick ? <button type="button" className="judge-metric" aria-pressed={active} onClick={onClick}>{contents}</button> : <div className="judge-metric">{contents}</div>;
 }
 
 export function SortColumn({ label, active, direction, onClick }: { label: string; active: boolean; direction: string; onClick: () => void }) {

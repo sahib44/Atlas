@@ -92,7 +92,7 @@ test("confirmed and declined responses require an explicit action and send one s
     await expect(page.getByRole("row").filter({ hasText: no.name })).toContainText("Declined");
     expect((await readJson(page.request, `/recruitment/${no.id}`)).status).toBe("declined");
 
-    await page.getByRole("button", { name: "Pipeline", exact: true }).click();
+    await page.getByRole("button", { name: /Total Candidates/ }).click();
     await row(yes).click();
     await expect(response(yes)).toHaveValue("to_contact");
     await pauseBrowserClock(page);

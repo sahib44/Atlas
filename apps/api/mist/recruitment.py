@@ -2,7 +2,8 @@
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from anyio import from_thread
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import String, and_, case, cast, func, or_, select, update
 from sqlalchemy.orm import aliased
 
@@ -10,12 +11,14 @@ from .assignments import (
     REQUIRED_JUDGES, contact_family, contact_has_email_conflict, ensure_contact_unambiguous, live_assignments,
     lock_assignments, outstanding_withdrawals, place_assignment, release_assignment, tournament_archive,
 )
-from .auth import allowed, fail, require
+from . import atlas_intent
+from .auth import allowed, current_user, fail, require, session_user
 from .competition_catalog import CATEGORIES
 from .db import get_db, now
 from .inbox import notify
-from .models import Audit, Engagement, Judge, Notification, OfficialJudgeAssignment, Outbound, PilotCompetition, PilotNomination, RetainedSuppression, User
-from .schemas import JudgeDetailsIn, OfficialAssignmentIn, Page, PilotStatusIn, RecruitmentIn, RecruitmentResponseIn, RecruitmentReview
+from .models import Audit, Campaign, Recipient, Engagement, Judge, Notification, OfficialJudgeAssignment, Outbound, PilotCompetition, PilotNomination, RetainedSuppression, User
+from .pilots import active_competitions, tournament_options
+from .schemas import AtlasQuestion, FirstWaveIn, JudgeDetailsIn, OfficialAssignmentIn, Page, PilotStatusIn, RecruitmentIn, RecruitmentResponseIn, RecruitmentReview
 from .services import audit, clean, contact_email, email, email_address_matches, get, lock_contact_writes, serialize, write_judge
 
 router = APIRouter(prefix="/api/recruitment")
@@ -253,7 +256,7 @@ def response_thanks_key(nomination_id, request_id, status):
     return f"{RESPONSE_THANKS_PREFIX}{nomination_id.hex}:{request_id.hex}:{status}"
 
 
-def response_thanks_address(judge):
+def candidate_address(judge):
     try:
         return contact_email(judge.primary_email or judge.alternate_email, optional=True)
     except HTTPException:
@@ -261,7 +264,7 @@ def response_thanks_address(judge):
 
 
 def queue_response_thanks(db, user, judge, competition, status, key):
-    address = response_thanks_address(judge)
+    address = candidate_address(judge)
     if not address:
         reason = RESPONSE_THANKS_NO_ADDRESS
     elif contact_suppressed(db, address, judge.id):
@@ -314,7 +317,7 @@ def response_thanks_delivery(db, message):
         return "Contact changed"
     if contact_suppressed(db, message.recipient_email, judge.id):
         return "Do not contact"
-    if response_thanks_address(judge) != message.recipient_email:
+    if candidate_address(judge) != message.recipient_email:
         return "Judge email address changed"
     competition = db.get(PilotCompetition, record.pilot_id)
     if not competition:
@@ -670,3 +673,99 @@ def outreach_block(db, competition, address, judge_id=None, allow_declined=False
         if nomination.status == "declined" and not (allow_declined and competition and nomination.review_status == "approved"):
             return "Judge declined this competition"
     return ""
+
+
+def first_wave_eligible(db, competition, nomination, judge):
+    if (nomination.review_status != "approved" or nomination.status != "to_contact"
+            or nomination.last_contacted_at or nomination.responded_at or judge.merged_into_id):
+        return False
+    address = candidate_address(judge)
+    if not address or contact_suppressed(db, address, judge.id):
+        return False
+    if db.scalar(live_assignments().where(
+        OfficialJudgeAssignment.event_year == competition.event_year,
+        OfficialJudgeAssignment.judge_id == judge.id,
+    ).limit(1)):
+        return False
+    if db.scalar(select(Recipient.id).join(Campaign).where(
+        Campaign.pilot_competition_id == competition.id, Recipient.status.in_(["queued", "sent"]),
+        or_(Recipient.judge_id == judge.id, Recipient.recipient_email == address),
+    ).limit(1)):
+        return False
+    return not outreach_block(db, competition, address, judge.id)
+
+
+@router.post("/first-wave")
+def first_wave(data: FirstWaveIn, user=Depends(require("judges")), db=Depends(get_db)):
+    """Resolve names only inside the active competition. This operation never creates a draft."""
+    if not allowed(user, "campaigns"):
+        fail("forbidden", "Campaign access is required.", 403)
+    return resolve_first_wave(db, data.competition, data.names)
+
+
+@router.post("/ask")
+def ask_recruitment(data: AtlasQuestion, request: Request, user=Depends(require("judges")), db=Depends(get_db)):
+    if not allowed(user, "campaigns"):
+        fail("forbidden", "Campaign access is required.", 403)
+    if data.event_year != 2027 or tournament_options(db)["default_year"] != data.event_year:
+        fail("wrong_tournament", "Select the active tournament with an available template.", 409)
+    intent = atlas_intent.parse_request(data.question)
+    if not intent:
+        return {"unsupported": True}
+    if atlas_intent.enabled():
+        # Don't keep a database connection or rely on stale permissions during a model call.
+        db.rollback()
+        audience = "eligible" if intent.names is None else "named"
+        supported = from_thread.run(atlas_intent.classify, intent.action, audience, intent.requested_time is not None)
+        user = current_user(session_user(request, db), db)
+        if not allowed(user, "campaigns") or not allowed(user, "judges"):
+            fail("forbidden", "Judge and campaign access are required.", 403)
+    else:
+        supported = intent.action in atlas_intent.DIRECT
+    if not supported:
+        return {"unsupported": True}
+    wave = resolve_first_wave(db, intent.competition, intent.names)
+    wave.setdefault("excluded_count", len(wave["unresolved"]))
+    return {**wave, "requested_time": intent.requested_time}
+
+
+def resolve_first_wave(db, competition_name, names):
+    year = tournament_options(db)["default_year"]
+    competitions = db.scalars(active_competitions().where(
+        PilotCompetition.event_year == year, PilotCompetition.category_slug == "group-projects",
+        PilotCompetition.name.in_(atlas_intent.COMPETITIONS),
+        func.lower(PilotCompetition.name) == " ".join(competition_name.lower().split()),
+    ).limit(2)).all()
+    if len(competitions) != 1 or year != 2027:
+        fail("template_unavailable", "No first-wave template for this competition in the active season.", 404)
+
+    competition = competitions[0]
+
+    def key(name):
+        return " ".join(name.casefold().split())
+
+    bulk = names is None
+    requested = {key(name): name for name in names or []}
+    candidates = {name: [] for name in requested}
+    # Consider namesakes before filtering eligibility. A pending namesake still makes a name ambiguous.
+    rows = select(PilotNomination, Judge).join(Judge).where(PilotNomination.pilot_id == competition.id)
+    for nomination, judge in db.execute(rows):
+        name = key(judge.display_name)
+        if bulk or name in candidates:
+            candidates.setdefault(name, []).append((nomination, judge))
+
+    matched, unresolved = [], []
+    excluded = 0
+    for name, options in candidates.items():
+        if len(options) == 1 and first_wave_eligible(db, competition, *options[0]):
+            judge = options[0][1]
+            matched.append({"id": str(judge.id), "name": judge.display_name})
+        elif bulk:
+            excluded += len(options)
+        else:
+            unresolved.append(requested[name])
+    if len(matched) > 50:
+        fail("recipient_limit", "More than 50 eligible judges. Please specify up to 50 names.")
+    return {"event_year": year, "competition_id": str(competition.id), "competition": competition.name,
+            **({"excluded_count": excluded} if bulk else {}),
+            "matched": matched, "unresolved": unresolved}

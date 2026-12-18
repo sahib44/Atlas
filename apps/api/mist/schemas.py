@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -109,7 +109,21 @@ class DirectRecipient(Input):
     add_to_directory: bool = False
 
 
+FirstWaveNames = Annotated[list[Annotated[str, Field(min_length=1, max_length=400)]], Field(min_length=1, max_length=50)]
+
+
+class FirstWaveIn(Input):
+    competition: str = Field(min_length=1, max_length=200)
+    names: FirstWaveNames
+
+
+class AtlasQuestion(Input):
+    event_year: int = Field(ge=2000, le=2200)
+    question: str = Field(min_length=1, max_length=2000)
+
+
 class CampaignIn(Input):
+    first_wave_names: FirstWaveNames | None = None
     request_id: UUID | None = None
     name: str = Field(min_length=1, max_length=200)
     subject_template: str = Field(min_length=1, max_length=500)

@@ -5,7 +5,7 @@ import { useAction, useData, can, label, type Page, type Row } from "./api";
 import { useUser } from "./App";
 import { TournamentSelector } from "./CompetitionCoverage";
 import { Empty, ErrorBox, Loading, Modal, Pagination } from "./ui";
-import { ContactLines, JudgeConversations, JudgeDetailsEditor, JudgeIdentity, JudgeMetric, JudgeSidePanel, SortColumn, WorkspaceFilters, WorkspacePagination, WorkspaceTabs, judgeDate, useJudgeWorkspace } from "./JudgeWorkspace";
+import { ContactLines, JudgeConversations, JudgeDetailsEditor, JudgeIdentity, JudgeMetric, JudgeSidePanel, SortColumn, WorkspaceFilters, WorkspacePagination, WorkspaceTabs, judgeDate, useJudgeList, useJudgeWorkspace } from "./JudgeWorkspace";
 import { downloadSheet, JudgeDirectoryClear } from "./JudgeDirectoryClear";
 
 type Summary = { confirmed: number; competitions: number; required: number };
@@ -16,7 +16,7 @@ export function JudgeDirectory() {
   const user = useUser();
   const navigate = useNavigate();
   const queryString = workspace.scope(["q", "category_slug", "competition_id", "sort", "direction"]);
-  const query = useData<Page>(`/judge-directory?${queryString}`, year !== null);
+  const { results, list: query } = useJudgeList("/judge-directory", workspace, queryString);
   const summary = useData<Summary>(`/judge-directory/summary?event_year=${year}`, year !== null);
   const profileId = params.get("profile");
   const profile = useData<Row>(`/judge-directory/assignments/${profileId}`, !!profileId && year !== null);
@@ -37,12 +37,12 @@ export function JudgeDirectory() {
   }
 
   return <div className={`judge-workspace directory-workspace ${profileId ? "with-detail" : ""}`}>
-    <section className="judge-results" aria-label="Judge directory">
+    <section className="judge-results" aria-label="Judge directory" ref={results}>
       <div className="judge-heading">
         <div><h1>Judge Directory</h1><p>Confirmed judges and assignments{year ? ` for the ${year} tournament` : ""}.</p></div>
         <div className="judge-heading-actions">
           <TournamentSelector tournament={tournament} />
-          <button type="button" className="judge-export" disabled={year === null} onClick={exportCsv}><Download size={18} /> Export CSV</button>
+          <button type="button" className="primary" disabled={year === null} onClick={exportCsv}><Download size={18} /> Export CSV</button>
         </div>
       </div>
       <div className="judge-metrics directory-metrics">
@@ -52,31 +52,30 @@ export function JudgeDirectory() {
           <Info size={15} aria-label="Confirmed assignments out of required slots" /></> : "—"} label="Assigned Slots" color="green" />
       </div>
       <WorkspaceFilters workspace={workspace} extra={can(user, "delete") ? <JudgeDirectoryClear /> : null} />
-      {!!selected.length && can(user, "campaigns") && <div className="judge-bulk">
-        <span>{selected.length} selected</span><button type="button" onClick={() => navigate(`/campaigns/new?event_year=${year}`, { state: { judge_ids: selected } })}><Mail size={15} /> Email selected</button>
-        <button type="button" onClick={() => select([])}>Clear selection</button>
-      </div>}
       <ErrorBox error={error || tournament.error || query.error || summary.error || workspace.options.error} />
       {year === null ? tournament.isPending ? <Loading /> : <Empty>No tournament is available.</Empty> :
-        query.isPending ? <Loading /> : <div className="judge-table-wrap">
+        <div className="judge-table-wrap">
           <table className="judge-table"><thead><tr><th className="judge-check"><input type="checkbox" aria-label="Select visible judges"
             checked={!!visible.length && visible.every(id => selected.includes(id))} onChange={e => select(e.target.checked ? visible : [])} /></th>
             {sort("name", "Judge")}{sort("competition", "Competition")}{sort("slot", "Slot")}<th scope="col">Contact</th>{sort("assignment", "Assignment")}
             <th className="judge-more"><span className="visually-hidden">Actions</span></th></tr></thead>
-            <tbody>{rows.map(row => <tr key={row.id} className={profileId === row.id ? "judge-selected" : ""}>
+            <tbody>{rows.map(row => <tr key={row.id} className={selected.includes(row.judge_id) ? "judge-selected" : ""}>
               <td><input type="checkbox" aria-label={`Select ${row.name}`} checked={selected.includes(row.judge_id)} onChange={e => {
                 select(e.target.checked ? [...selected, row.judge_id] : selected.filter(id => id !== row.judge_id));
-                if (e.target.checked) open(row.id);
               }} /></td>
-              <td><button type="button" className="judge-row-name" aria-expanded={profileId === row.id}
+              <td><button type="button" className="judge-row-name" title={row.name} aria-expanded={profileId === row.id}
                 onClick={() => open(profileId === row.id ? "" : row.id)}>{row.name}</button></td>
-              <td><Link className="judge-competition-chip" to={`/competitions/${row.category_slug}/${row.competition_id}`}>{row.competition} ({row.category})</Link></td>
-              <td className="judge-date">Slot {row.slot_number}</td><td><ContactLines email={row.email} phone={row.phone} /></td>
-              <td className="judge-date">Confirmed {judgeDate(row.created_at)}</td>
+              <td><Link className="judge-competition-chip" title={`${row.competition} (${row.category})`} to={`/competitions/${row.category_slug}/${row.competition_id}`}>{row.competition} ({row.category})</Link></td>
+              <td className="judge-date">Slot {row.slot_number}</td><td title={[row.email, row.phone].filter(Boolean).join(" · ")}><ContactLines email={row.email} phone={row.phone} /></td>
+              <td className="judge-date"><span className="assignment-label">Confirmed </span>{judgeDate(row.created_at)}</td>
               <td><button type="button" className="judge-plain" aria-label={`Details for ${row.name}`} onClick={() => open(row.id)}><Ellipsis size={19} /></button></td>
             </tr>)}</tbody></table>
-          {!rows.length && <Empty>No confirmed judges match these filters.</Empty>}
+          {query.isPending ? <Loading /> : !rows.length && <Empty>No confirmed judges match these filters.</Empty>}
         </div>}
+      {!!selected.length && can(user, "campaigns") && <div className="judge-bulk">
+        <span>{selected.length} selected</span><button type="button" onClick={() => navigate(`/campaigns/new?event_year=${year}`, { state: { judge_ids: selected } })}><Mail size={15} /> Email selected</button>
+        <button type="button" onClick={() => select([])}>Clear selection</button>
+      </div>}
       <WorkspacePagination data={query.data} noun="judges" onPage={page => change({ page: String(page) }, false)} />
     </section>
     {profileId && (data ? <DirectoryPanel key={data.id} row={data} close={() => open("")}

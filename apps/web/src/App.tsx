@@ -1,3 +1,4 @@
+import { AtlasLauncher } from "./FirstWave";
 import { createContext, useContext, useState, useEffect, useRef, lazy, Suspense } from "react";
 import {
   Routes,
@@ -409,7 +410,7 @@ export default function App() {
   const [collapsed, setCollapsed] = useState(
     () => window.localStorage.getItem("mist-sidebar-collapsed") === "true",
   );
-  const { pathname } = useLocation();
+  const { pathname, key: routeKey } = useLocation();
   const accountPath = pathname.replace(/\/$/, "");
   const accountAccess = accountAccessRoutes[accountPath];
   const judgeWorkspace = pathname === "/recruitment" || pathname === "/judges";
@@ -595,7 +596,7 @@ export default function App() {
                 path="/campaigns/new"
                 element={
                   <Guard permission="campaigns">
-                    <CampaignNew />
+                    <CampaignNew key={routeKey} />
                   </Guard>
                 }
               />
@@ -663,6 +664,7 @@ export default function App() {
               />
             </Routes>
           </main>
+          {can(user, "judges") && <AtlasLauncher key={scope + pathname} user={user} />}
           <footer className="footer">
             MIST Atlas <span>Local prototype · Sandbox email</span>
           </footer>
