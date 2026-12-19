@@ -785,7 +785,17 @@ def ask_recruitment(data: AtlasQuestion, request: Request, user=Depends(require(
         fail("wrong_tournament", "Select the active tournament with an available template.", 409)
     if data.owner_id is not None and data.owner_id != user.id:
         fail("changed_session", "Your account changed. Reopen Ask Atlas.", 409)
-    intent = atlas_intent.parse_request(data.question, data.context_competition)
+    from . import atlas_gemini_demo
+    from .outreach_tools import dispatch
+
+    planner = atlas_gemini_demo.mode(db)
+    interpreted = None
+    if planner == "mock":
+        from .gemini_conversation_mock import apply_mock
+        interpreted = apply_mock(data.question, data.context_competition)
+        if isinstance(interpreted, dict):
+            return interpreted
+    intent = interpreted or atlas_intent.parse_request(data.question, data.context_competition)
     if not intent:
         return {"unsupported": True}
     advice = atlas_intent.timing_advice(intent.requested_time)
@@ -806,10 +816,6 @@ def ask_recruitment(data: AtlasQuestion, request: Request, user=Depends(require(
         supported = intent.action in atlas_intent.DIRECT
     if not supported and intent.action not in atlas_intent.DIRECT:
         return {"unsupported": True}
-    from . import atlas_gemini_demo
-    from .outreach_tools import dispatch
-
-    planner = atlas_gemini_demo.mode(db)
     planner_status = {}
     if planner:
         actor_id = user.id

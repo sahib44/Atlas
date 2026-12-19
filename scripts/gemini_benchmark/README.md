@@ -117,3 +117,11 @@ Docker volume `atlas-gemini-usage` holds only the SQLite ledger of attempt
 timestamps, estimated costs and provider stop information. It survives the
 demo database teardown. Keep this volume when cleaning Docker resources.
 Removing the volume loses the local history and cannot reset Google's quotas.
+
+In `mock` mode the experimental conversation adapter runs before the regular parser. Its scripted,
+structured outputs are test fixtures, not a language model. Try “Could we put together a first wave
+for Jo Sample in Short Film?”, then “Can we schedule that for 9 PM?” and “Yes, 8 AM works.”
+This accepts only the already displayed morning proposal, not a booking. “Make it 3 pm instead”
+keeps Jo and the competition and asks for a date; reply “tomorrow” to fill in the preview.
+Unrelated or unclear edits do not overwrite the preview. Live mode still uses the closed tool
+planner, not this interpreter, and cannot receive raw conversation.

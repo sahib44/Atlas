@@ -358,7 +358,7 @@ def test_schedule_question_only_updates_local_timing_in_context(client, monkeypa
 
     login(client, "chair")
     requests, _ = mock_messages
-    monkeypatch.setattr(demo, "mode", lambda db: "mock")
+    monkeypatch.setattr(demo, "mode", lambda db: "live")
 
     def unexpected_plan(*args):
         raise AssertionError("Timing must bypass the planner")
@@ -389,4 +389,43 @@ def test_schedule_question_only_updates_local_timing_in_context(client, monkeypa
                      "Schedule that for 9pm and send now", "Do not schedule that for 9pm"):
         assert reply(question) == {"unsupported": True}
     assert not requests
+    assert outreach_state() == before
+
+
+def test_mock_model_first_dialogue_patches(client, monkeypatch):
+    from mist import atlas_gemini_demo as demo, gemini_conversation_mock as mock
+    from mist.atlas_parser import parse_request
+
+    monkeypatch.setattr(demo, "mode", lambda db: "mock")
+    login(client, "chair")
+    film = competition(client, "Short Film")
+    for name in ("Sam Sample", "Jo Sample"):
+        review(client, submit(client, film, name=name, address=name.replace(" ", "") + "@example.org"))
+    before = outreach_state()
+
+    opening = "Could we put together a first wave for Jo Sample in Short Film?"
+    assert parse_request(opening) is None
+    preview = ok(ask(client, opening))
+    assert [p["name"] for p in preview["matched"]] == ["Jo Sample"]
+
+    def follow(question, competition="Short Film"):
+        return ok(client.post("/api/recruitment/ask", json={
+            "question": question, "event_year": 2027, "context_competition": competition}))
+
+    late = follow("Can we schedule that for 9 PM?")
+    assert late["timing_only"] and late["timing"]["status"] == "late"
+    assert "tomorrow at 8 a.m." in late["timing"]["proposal"]
+    for yes in ("Yes, 8 AM works", "8am is fine"):
+        assert follow(yes) == {"accept_proposal": True}
+        assert follow(yes, None) == {"clarify_only": True}
+    for change in ("schedule for 3pm", "make it 3 pm instead"):
+        edit = follow(change)
+        assert edit["timing_only"] and edit["timing"]["status"] == "needs_date"
+        assert "matched" not in edit
+    assert follow("make it 3pm tomorrow")["timing"]["status"] == "ready"
+    assert follow("Don't schedule for 9 pm") == {"clarify_only": True}
+    assert follow("make it 3pm or 4pm") == {"clarify_only": True}
+    assert len(follow("the judges already approved")["matched"]) == 2
+    monkeypatch.setattr(mock, "mock_interpret", lambda *_: {"action": "time", "time": "3pm", "email": "no"})
+    assert follow("make it 3pm") == {"clarify_only": True}
     assert outreach_state() == before

@@ -58,7 +58,7 @@ export function isInvitationQuestion(input: string) {
 }
 
 type Timing = { status: "ready"; label: string } | { status: "late"; proposal: string } |
-  { status: "ambiguous" | "unclear" };
+  { status: "ambiguous" | "unclear" | "needs_date" };
 type TimeNote = { requested_time: string | null; timing: Timing | null };
 type Contact = {judge_id: string; name: string; status: string; unanswered: boolean; age_days: number | null};
 
@@ -293,13 +293,26 @@ function AtlasPanel({year, user, open, close, newChat}: {
       if (timing?.status === "ambiguous" && /^[ap]\.?m\.?$/i.test(message) && result?.requested_time) {
         turn = result.requested_time.replace(/\d{1,2}(:\d{2})?/, value => value + message);
       }
-      type Reply = Wave | {unsupported: true} | (TimeNote & {timing_only: true});
+      if (timing?.status === "needs_date" && result?.requested_time &&
+          /^(today|tomorrow|tmrw|(?:next )?(?:mon|tues|wednes|thurs|fri|satur|sun)day)[.!]?$/i.test(message)) {
+        const day = message.replace(/[.!]$/, "");
+        turn = `make it ${result.requested_time} ${day}`;
+      }
+      type Reply = Wave | {unsupported: true} | {clarify_only: true} | {accept_proposal: true} | (TimeNote & {timing_only: true});
       const wave = await api<Reply>("/recruitment/ask", "POST", {
         question: turn, event_year: year, owner_id: user.id, context_competition: result?.competition,
       }, request.signal);
       setMissing(undefined);
+      if ("accept_proposal" in wave) {
+        if (timing?.status === "late") acceptProposal();
+        else setAnswer({text: "There’s no proposed time to confirm. What day and time should I use?"});
+        return;
+      }
+      if ("clarify_only" in wave) {
+        setAnswer({text: "What would you like to change in the preview?"});
+        return;
+      }
       if ("unsupported" in wave) {
-        setResult(undefined);
         const known = message.match(/\b(short film|business venture)\b/ig) ?? [];
         if (/\b(follow[- ]?ups?|reminders?)\b/i.test(message)) {
           return setAnswer({text: "No approved template is available for that email type."});
@@ -383,6 +396,7 @@ function AtlasPanel({year, user, open, close, newChat}: {
           {result && result.available_slots > 0 && result.matched.length > result.available_slots &&
             <p>Choose up to {result.available_slots} from the list.</p>}
           {timing?.status === "ambiguous" && <p>Did you mean AM or PM?</p>}
+          {timing?.status === "needs_date" && <p>Which day should I use for that time? Nothing has been scheduled.</p>}
           {timing?.status === "unclear" && <p>What time do you mean? Use Eastern time.</p>}
           {timing?.status === "late" && <>
             <p>That’s past the 5 p.m. ET cutoff. Use {timing.proposal} instead? Nothing has been scheduled.</p>
