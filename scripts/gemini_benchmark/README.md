@@ -73,3 +73,47 @@ requested). Raw text, recipients, template content and results remain local.
 Atlas validates tool calls and still owns all preview and Campaigns rules.
 A malformed response, timeout or rate limit shows a locally verified preview
 with a fallback notice. The demo never schedules or sends from chat.
+
+### Ask Atlas request budget
+
+Use a dedicated Google project with billing disabled. Leave room for other
+traffic. The usage shown after each planner preview counts **this demo's
+attempts** across users and processes sharing one Docker volume. Atlas cannot
+see other clients, standalone benchmark scripts, other Docker hosts, or the
+provider's project totals. Changing keys does not reset these counters.
+
+On a Mac with Docker running, start from the feature checkout. To verify the
+panel without a key, run `./scripts/atlas-gemini-demo.sh mock`. Stop it with
+Ctrl-C before starting another demo. Only after verifying billing is disabled,
+run the following for the optional live sandbox.
+
+```sh
+cd /tmp/atlas-gemini-benchmark
+MIST_GEMINI_DAILY=400 MIST_GEMINI_RPM=12 MIST_GEMINI_TPM=200000 \
+  ./scripts/atlas-gemini-demo.sh live --confirm-billing-disabled
+```
+
+Type the key only at the hidden Terminal prompt. The server process receives
+it in memory for this run. Never put it in the command, a browser field,
+chat, or a tracked file. Open http://127.0.0.1:15188, sign in using the
+printed demo login and use fictional questions only. Stop with Ctrl-C.
+
+The command shows the defaults. Lower these whole numbers to tighten the
+limits. Zero disables dispatch. The daily budget resets at midnight in
+America/Los_Angeles, including daylight saving changes. The request and
+input limits use the preceding 60 seconds across midnight. The fixed Gemini
+3.1 Flash-Lite request allows one candidate, 512 output tokens and at most
+12 KiB of encoded input. Input accounting conservatively charges one unit
+per serialized byte plus 2,048 for framing. This is an estimate, not provider
+token telemetry.
+
+Reservations commit before network access and remain charged on timeouts,
+errors or interruption. A 429 pauses further dispatch until Pacific midnight,
+even for a short-lived provider limit. There are no automatic retries or
+paid fallbacks. A blocked or unavailable ledger leaves the local preview
+usable. Mock calls consume no requests.
+
+Docker volume `atlas-gemini-usage` holds only the SQLite ledger of attempt
+timestamps, estimated costs and provider stop information. It survives the
+demo database teardown. Keep this volume when cleaning Docker resources.
+Removing the volume loses the local history and cannot reset Google's quotas.

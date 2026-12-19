@@ -67,7 +67,39 @@ function sentAge(days: number | null) {
   return days === 0 ? "sent less than a day ago" : `sent ${days} day${days === 1 ? "" : "s"} ago`;
 }
 
+const fallbackReasons = {
+  daily: "Atlas reached its daily Gemini limit.",
+  minute: "Atlas reached its per-minute Gemini limit.",
+  input: "This request exceeds the Gemini input limit.",
+  provider: "Gemini returned a rate limit (429). Atlas paused requests until midnight Pacific.",
+  unavailable: "Gemini usage is unavailable.",
+};
+
+type GeminiUsage = {
+  used: number; limit: number; minute_used: number; minute_limit: number;
+  reset_at: string | null; reason: keyof typeof fallbackReasons | null;
+};
+
+function PlannerStatus({wave}: {wave: Wave}) {
+  const {outreach_planner: mode, gemini_usage: usage} = wave;
+  if (!mode) return null;
+  const reason = usage?.reason;
+  return <div role="status">
+    {mode === "fallback"
+      ? <p>{reason ? fallbackReasons[reason] : "Demo planner unavailable."} Atlas checked this preview locally.</p>
+      : <p>{mode === "live" ? "Gemini" : "Mock"} demo · Atlas verified this preview locally.</p>}
+    {mode !== "fallback" && reason === "unavailable" && <small>{fallbackReasons.unavailable}</small>}
+    {usage?.reset_at && reason !== "unavailable" && <small>
+      Atlas Gemini request attempts · {usage.used}/{usage.limit} today · {usage.minute_used}/{usage.minute_limit} in the last 60 seconds.
+      {" "}Daily limit resets at midnight Pacific on <time dateTime={usage.reset_at}>
+        {new Date(usage.reset_at).toLocaleDateString("en-US", {timeZone: "America/Los_Angeles", month: "short", day: "numeric"})}
+      </time>. Excludes requests outside Atlas.
+    </small>}
+  </div>;
+}
+
 export type Wave = TimeNote & {
+  gemini_usage?: GeminiUsage;
   event_year: number; competition_id: string; competition: string;
   matched: {id: string; name: string}[]; unresolved: string[];
   excluded_count: number; confirmed_count: number; reserved_count: number; available_slots: number;
@@ -299,9 +331,7 @@ function AtlasPanel({year, user, close}: {year: number | null; user: User; close
               {person.unanswered ? " · Waiting for a reply" : person.status !== "sent" && ` · ${person.status}`}</p>)}
             <p>No follow-up template is available.</p>
           </div>}
-          {result?.outreach_planner === "fallback" && <p role="status">Demo planner unavailable. Atlas checked this preview locally.</p>}
-          {result?.outreach_planner === "live" && <p>Gemini demo · Atlas verified this preview locally.</p>}
-          {result?.outreach_planner === "mock" && <p>Mock demo · Atlas verified this preview locally.</p>}
+          {result && <PlannerStatus wave={result} />}
           {result?.needs_audience && <p>Who do you want to send it to?</p>}
           {result && !result.needs_audience && <p>{result.matched.length === 1 ? "I found one eligible judge." : `I found ${result.matched.length} eligible judges.`}
             {!!unresolved.length && " I left out names without a unique eligible match."}</p>}

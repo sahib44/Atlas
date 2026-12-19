@@ -3,6 +3,7 @@ import http.client
 import json
 import os
 
+from . import gemini_budget
 from .outreach_tools import SCHEMAS
 
 
@@ -22,6 +23,7 @@ def payload(intent):
     # templates, database data, user information, or runtime source text.
     audience = "eligible_group" if intent.names is None else "named" if intent.names else "unspecified"
     return {
+        "generationConfig": {"maxOutputTokens": 512, "candidateCount": 1},
         "systemInstruction": {"parts": [{"text": (
             "Plan a fictional first-wave outreach preview. Call each listed read-only tool exactly once. "
             "Use only the given competition and omit all optional arguments."
@@ -36,16 +38,37 @@ def payload(intent):
     }
 
 
+def encode(body):
+    return json.dumps(body, separators=(",", ":")).encode("utf-8")
+
+
+def input_cost(encoded):
+    # Conservative proxy for this fixed ASCII payload, including tool framing.
+    return len(encoded) + 2048
+
+
+def usage(intent):
+    return gemini_budget.status(input_cost(encode(payload(intent))))
+
+
 def live(body):
     key = os.environ.get("GEMINI_API_KEY")
-    if not key:
+    if not key or not key.strip() or not key.isascii() or not key.isprintable():
         raise ValueError("no demo key")
+    encoded = encode(body)
+    if len(encoded) > 12288:
+        raise ValueError("demo request too large")
+    # Commit before the first network operation. No refund on ambiguous delivery.
+    if gemini_budget.reserve(input_cost(encoded))["reason"] is not None:
+        raise ValueError("demo budget unavailable")
     conn = http.client.HTTPSConnection("generativelanguage.googleapis.com", timeout=8)
     try:
         conn.request("POST", "/v1beta/models/gemini-3.1-flash-lite:generateContent",
-                     body=json.dumps(body).encode(),
+                     body=encoded,
                      headers={"Content-Type": "application/json", "x-goog-api-key": key})
         response = conn.getresponse()
+        if response.status == 429:
+            gemini_budget.block()
         if response.status != 200:
             raise ValueError("demo provider unavailable")
         raw = response.read(65537)

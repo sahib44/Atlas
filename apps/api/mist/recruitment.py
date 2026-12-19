@@ -822,6 +822,7 @@ def ask_recruitment(data: AtlasQuestion, request: Request, user=Depends(require(
             fail("wrong_tournament", "Select the active tournament with an available template.", 409)
         verified = calls and dispatch(db, user, intent, calls, event_year=data.event_year)
         planner_status["outreach_planner"] = planner if verified else "fallback"
+        planner_status["gemini_usage"] = atlas_gemini_demo.usage(intent)
     wave = resolve_first_wave(db, intent.competition, intent.names)
     wave.setdefault("excluded_count", len(wave["unresolved"]))
     return {**wave, **planner_status, "requested_time": intent.requested_time, "timing": advice,

@@ -35,7 +35,12 @@ compose up -d db
     done
 ) &
 waiter=$!
-compose run --rm --use-aliases --service-ports -e "MIST_GEMINI_DEMO=$mode" -e MIST_GEMINI_DISPOSABLE=1 api sh -ec '
+# A named volume outside the disposable Compose project survives down -v.
+docker volume create atlas-gemini-usage >/dev/null
+compose run --rm --use-aliases --service-ports \
+    -v atlas-gemini-usage:/usage \
+    -e MIST_GEMINI_DAILY -e MIST_GEMINI_RPM -e MIST_GEMINI_TPM \
+    -e "MIST_GEMINI_DEMO=$mode" -e MIST_GEMINI_DISPOSABLE=1 api sh -ec '
     unset GEMINI_API_KEY
     if [ "$MIST_GEMINI_DEMO" = live ]; then
         restore() { stty echo </dev/tty; }
