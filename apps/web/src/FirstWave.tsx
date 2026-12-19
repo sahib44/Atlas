@@ -74,6 +74,7 @@ export type Wave = TimeNote & {
   outstanding_invitations?: Contact[];
   contacted_recipients?: Contact[];
   needs_audience: boolean; continuation: boolean;
+  outreach_planner?: "mock" | "live" | "fallback";
 };
 
 // A history entry carries only an opaque key. Scope changes and page reloads drop the names.
@@ -298,6 +299,9 @@ function AtlasPanel({year, user, close}: {year: number | null; user: User; close
               {person.unanswered ? " · Waiting for a reply" : person.status !== "sent" && ` · ${person.status}`}</p>)}
             <p>No follow-up template is available.</p>
           </div>}
+          {result?.outreach_planner === "fallback" && <p role="status">Demo planner unavailable. Atlas checked this preview locally.</p>}
+          {result?.outreach_planner === "live" && <p>Gemini demo · Atlas verified this preview locally.</p>}
+          {result?.outreach_planner === "mock" && <p>Mock demo · Atlas verified this preview locally.</p>}
           {result?.needs_audience && <p>Who do you want to send it to?</p>}
           {result && !result.needs_audience && <p>{result.matched.length === 1 ? "I found one eligible judge." : `I found ${result.matched.length} eligible judges.`}
             {!!unresolved.length && " I left out names without a unique eligible match."}</p>}

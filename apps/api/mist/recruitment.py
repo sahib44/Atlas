@@ -806,9 +806,25 @@ def ask_recruitment(data: AtlasQuestion, request: Request, user=Depends(require(
         supported = intent.action in atlas_intent.DIRECT
     if not supported and intent.action not in atlas_intent.DIRECT:
         return {"unsupported": True}
+    from . import atlas_gemini_demo
+    from .outreach_tools import dispatch
+
+    planner = atlas_gemini_demo.mode(db)
+    planner_status = {}
+    if planner:
+        actor_id = user.id
+        db.rollback()
+        calls = atlas_gemini_demo.plan(intent, planner)
+        user = current_user(session_user(request, db), db)
+        if user.id != actor_id or not allowed(user, "campaigns") or not allowed(user, "judges"):
+            fail("forbidden", "Judge and campaign access are required.", 403)
+        if tournament_options(db)["default_year"] != data.event_year:
+            fail("wrong_tournament", "Select the active tournament with an available template.", 409)
+        verified = calls and dispatch(db, user, intent, calls, event_year=data.event_year)
+        planner_status["outreach_planner"] = planner if verified else "fallback"
     wave = resolve_first_wave(db, intent.competition, intent.names)
     wave.setdefault("excluded_count", len(wave["unresolved"]))
-    return {**wave, "requested_time": intent.requested_time, "timing": advice,
+    return {**wave, **planner_status, "requested_time": intent.requested_time, "timing": advice,
             "continuation": intent.continuation, "needs_audience": intent.names == []}
 
 

@@ -56,3 +56,20 @@ preparing Sam Sample and correcting the recipient to Jo Sample (at most two
 requests). No retries, including on 429. Each turn checks native calls against
 the actual Atlas dispatcher and reports the verified recipient, not extraction
 accuracy. Mock passes are protocol evidence only. This is not an app rollout.
+
+### Try the Ask Atlas panel on a local disposable fixture
+
+Run `./scripts/atlas-gemini-demo.sh mock` (no provider calls), or
+`./scripts/atlas-gemini-demo.sh live --confirm-billing-disabled` after checking
+billing is disabled. Enter the key only at the hidden prompt. The script binds
+the demo to loopback at http://127.0.0.1:15188 and prints the fixture login.
+Open Ask Atlas and try “Let's prep a first wave for Sam Sample for Short Film.”
+Then say “Actually, just Jo Sample.” Ctrl-C stops the stack and removes its
+disposable database. No worker, production checkout, or shared database runs.
+
+The live demo transmits only fixed tool schemas and a closed-vocabulary summary
+of the request (fictional competition, audience kind, whether timing was
+requested). Raw text, recipients, template content and results remain local.
+Atlas validates tool calls and still owns all preview and Campaigns rules.
+A malformed response, timeout or rate limit shows a locally verified preview
+with a fallback notice. The demo never schedules or sends from chat.

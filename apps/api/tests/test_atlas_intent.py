@@ -298,3 +298,51 @@ def test_old_account_and_wrong_competition_cannot_handoff_or_save(client):
         "first_wave_names": ["Fixture One"], "first_wave_owner": owner,
     }).status_code == 409
     assert ok(client.get("/api/campaigns"))["total"] == 0
+
+
+def test_disposable_demo_mock_and_fallback(client, monkeypatch):
+    from mist import atlas_gemini_demo as demo
+    from mist.atlas_parser import parse_request
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("MIST_ACCOUNT_MODE", "sandbox")
+    monkeypatch.setenv("MIST_GEMINI_DISPOSABLE", "1")
+    monkeypatch.setenv("MIST_GEMINI_DEMO", "live")
+    fake = SimpleNamespace(get_bind=lambda: SimpleNamespace(url=SimpleNamespace(database="mist_gemini_demo")))
+    assert demo.mode(fake) == "live"
+    with SessionLocal() as db:
+        assert demo.mode(db) is None
+    login(client, "chair")
+    film = competition(client, "Short Film")
+    for name in ("Sam Sample", "Jo Sample"):
+        review(client, submit(client, film, name=name, address=name.replace(" ", "") + "@example.org"))
+    before = outreach_state()
+    prompt = "Let's prep a first wave for Sam Sample for Short Film."
+    assert "outreach_planner" not in ok(ask(client, prompt))
+    monkeypatch.setattr(demo, "mode", lambda db: "mock")
+    response = ok(ask(client, prompt))
+    assert response["outreach_planner"] == "mock"
+    assert [p["name"] for p in response["matched"]] == ["Sam Sample"]
+    assert response["available_slots"] == 3
+    corrected = ok(client.post("/api/recruitment/ask", json={
+        "question": "Actually, just Jo Sample", "event_year": 2027, "context_competition": "Short Film"}))
+    assert [p["name"] for p in corrected["matched"]] == ["Jo Sample"]
+    monkeypatch.setattr(demo, "mode", lambda db: "live")
+    seen = []
+
+    def rate_limited(body):
+        seen.append(body)
+        raise ValueError("HTTP 429")
+
+    monkeypatch.setattr(demo, "live", rate_limited)
+    response = ok(ask(client, prompt.replace("Short Film.", "Short Film at 9pm.")))
+    assert response["outreach_planner"] == "fallback"
+    assert response["timing"]["status"] == "late"
+    assert [p["name"] for p in response["matched"]] == ["Sam Sample"]
+    assert len(seen) == 1
+    body = json.dumps(seen[0])
+    assert all(private not in body for private in ("Sam Sample", "Jo Sample", "9pm", "example.org", prompt))
+    intent = parse_request(prompt)
+    monkeypatch.setattr(demo, "live", lambda body: [{"text": "made-up tool result"}])
+    assert demo.plan(intent, "live") is None
+    assert outreach_state() == before
