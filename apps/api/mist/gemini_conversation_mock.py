@@ -4,6 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
+from . import timing_fixtures
 from .atlas_parser import Invitation, DAY, CLOCK, recipients, timing_advice
 
 Competition = Literal["Short Film", "Business Venture"]
@@ -52,7 +53,9 @@ def mock_interpret(text, context):
 
 
 def apply_mock(question, context):
-    patch = mock_interpret(question, context)
+    patch = timing_fixtures.interpret(question) if context else None
+    if patch is None:
+        patch = mock_interpret(question, context)
     if patch is None:
         return None
     try:

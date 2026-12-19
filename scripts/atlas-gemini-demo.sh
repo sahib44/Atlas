@@ -1,10 +1,15 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+timing=0
 case "${1:-}" in
-    mock) [ "$#" -eq 1 ]; mode=mock ;;
+    mock)
+        mode=mock
+        if [ "$#" -eq 2 ] && [ "$2" = "--timing-fixtures" ]; then timing=1
+        elif [ "$#" -ne 1 ]; then exit 2
+        fi ;;
     live) [ "$#" -eq 2 ] && [ "$2" = "--confirm-billing-disabled" ] || exit 2; mode=live ;;
-    *) echo "Usage: $0 mock | live --confirm-billing-disabled"; exit 2 ;;
+    *) echo "Usage: $0 mock [--timing-fixtures] | live --confirm-billing-disabled"; exit 2 ;;
 esac
 project="atlas-gemini-demo-$(uuidgen | tr '[:upper:]' '[:lower:]')"
 export POSTGRES_USER=mist POSTGRES_DB=mist_gemini_demo POSTGRES_PASSWORD=fictionalDemoPostgres
@@ -40,7 +45,7 @@ docker volume create atlas-gemini-usage >/dev/null
 compose run --rm --use-aliases --service-ports \
     -v atlas-gemini-usage:/usage \
     -e MIST_GEMINI_DAILY -e MIST_GEMINI_RPM -e MIST_GEMINI_TPM \
-    -e "MIST_GEMINI_DEMO=$mode" -e MIST_GEMINI_DISPOSABLE=1 api sh -ec '
+    -e "MIST_TIMING_FIXTURES=$timing" -e "MIST_GEMINI_DEMO=$mode" -e MIST_GEMINI_DISPOSABLE=1 api sh -ec '
     unset GEMINI_API_KEY
     if [ "$MIST_GEMINI_DEMO" = live ]; then
         restore() { stty echo </dev/tty; }

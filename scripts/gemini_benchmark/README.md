@@ -125,3 +125,15 @@ This accepts only the already displayed morning proposal, not a booking. “Make
 keeps Jo and the competition and asks for a date; reply “tomorrow” to fill in the preview.
 Unrelated or unclear edits do not overwrite the preview. Live mode still uses the closed tool
 planner, not this interpreter, and cannot receive raw conversation.
+
+For the optional timing experiment, use `./scripts/atlas-gemini-demo.sh mock --timing-fixtures`
+when the demo ports are free. It is off by default and unavailable in live mode.
+After opening a fictional first-wave preview, try “schedule for 3pm” or “make it
+3 pm instead”. Supply a day when asked. For a late request, confirm the displayed
+proposal with “Yes, 8 AM works” or the existing button.
+
+Only exact allowlisted examples (case insensitive) reach the in-process mock,
+which receives a fixed fixture ID. Its structured action runs before the scripted
+interpreter. Unsupported inputs and invalid outputs fall back locally. The panel
+requires an active late-time proposal for confirmation. These checks exercise
+preview behavior only. They cannot measure natural-language model accuracy.
