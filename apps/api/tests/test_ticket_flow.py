@@ -34,20 +34,21 @@ def approve(client, ticket, review):
     return result
 
 
-def test_new_ticket_alert_persists_until_status_changes_and_notes_are_newest_first(director):
+def test_new_ticket_indicator_is_independent_of_bell_reads_and_notes_are_newest_first(director):
     ticket = create(director)
     alert = ok(director.get("/api/notifications"))["items"][0]
     ok(director.post(f"/api/notifications/{alert['id']}/read"))
-    assert ok(director.get("/api/notifications"))["unread_count"] == 1
+    assert ok(director.get("/api/notifications"))["unread_count"] == 0
+    assert ok(director.get("/api/tickets"))["items"][0]["unread"] is True
     for number in range(28):
         ok(director.post(f"/api/tickets/{ticket['id']}/notes", json={"body": f"Finding {number:02d}", "request_id": str(uuid4())}))
     notes = ok(director.get(f"/api/tickets/{ticket['id']}/notes"))
     assert notes["items"][0]["body"] == "Finding 27"
     assert len(notes["items"]) == 25
     assert ok(director.get(f"/api/tickets/{ticket['id']}/notes?page=2"))["items"][0]["body"] == "Finding 02"
-    assert ok(director.get("/api/notifications"))["unread_count"] == 1
+    assert ok(director.get("/api/tickets"))["items"][0]["unread"] is True
     ok(director.post(f"/api/tickets/{ticket['id']}/status", json={"status": "in_progress"}))
-    assert ok(director.get("/api/notifications"))["unread_count"] == 0
+    assert ok(director.get("/api/tickets"))["items"][0]["unread"] is False
 
 
 def test_status_requirements_are_atomic_and_keep_private_resolution_out_of_email(director):

@@ -1,0 +1,201 @@
+import json
+from uuid import UUID
+
+import httpx
+import pytest
+
+from sqlalchemy import select
+
+from mist import atlas_intent
+from mist.db import SessionLocal
+from mist.models import Campaign, Judge, Notification, Outbound, PilotNomination, Recipient
+from test_recruitment import competition, login, ok, respond, review, submit
+
+
+def ask(client, question, year=2027):
+    return client.post("/api/recruitment/ask", json={"question": question, "event_year": year})
+
+
+def outreach_state():
+    with SessionLocal() as db:
+        return {
+            model: set(db.execute(select(model.id, model.updated_at)))
+            for model in (Judge, PilotNomination, Campaign, Recipient, Outbound, Notification)
+        }
+
+
+def test_ask_requires_authorized_role_and_active_season(client):
+    question = "Invite all eligible judges for Business Venture"
+    assert ask(client, question).status_code == 401
+    login(client, "tech")
+    assert ask(client, question).status_code == 403
+    login(client, "competitions")
+    assert 400 <= ask(client, question, year=2026).status_code < 500
+
+
+def test_ask_named_invites_resolve_locally_without_scheduling(client):
+    login(client, "chair")
+    film = competition(client, "Short Film")
+    amal = review(client, submit(client, film, name="Amal West", address="amal@example.org"))
+    review(client, submit(client, film, name="Kim Hall", address="kim@example.org"))
+    submit(client, film, name="Kim Hall", address="another-kim@example.org")
+    login(client, "competitions")
+    before = outreach_state()
+    result = ok(ask(client, "Prepare first-wave invites to Amal West and Kim Hall for Short Film tomorrow at 5 pm"))
+    assert result["competition_id"] == film["id"]
+    assert result["event_year"] == 2027
+    assert result["requested_time"] == "tomorrow at 5 pm"
+    assert result["matched"] == [{"id": amal["judge_id"], "name": "Amal West"}]
+    assert result["unresolved"] == ["Kim Hall"]
+    assert outreach_state() == before
+
+
+def test_ask_bulk_invites_exclude_namesakes_suppression_and_previous_contact(client):
+    login(client, "chair")
+    venture = competition(client, "Business Venture")
+
+    def approved(name, address):
+        return review(client, submit(client, venture, name=name, address=address))
+
+    eligible = approved("Jo Ray", "jo@example.org")
+    approved("Kim Hall", "kim@example.org")
+    submit(client, venture, name="Kim Hall", address="another-kim@example.org")
+    respond(client, approved("Rae Hill", "rae@example.org"), "awaiting_response")
+    suppressed = approved("Lee West", "lee@example.org")
+    with SessionLocal() as db:
+        db.get(Judge, UUID(suppressed["judge_id"])).do_not_contact = True
+        db.commit()
+    other = competition(client, "Short Film")
+    review(client, submit(client, other, name="Outside Venture", address="outside@example.org"))
+
+    login(client, "competitions")
+    before = outreach_state()
+    response = ask(client, "Invite all eligible judges for Business Venture")
+    result = ok(response)
+    assert result["competition_id"] == venture["id"]
+    assert result["matched"] == [{"id": eligible["judge_id"], "name": "Jo Ray"}]
+    assert result["excluded_count"] >= 3
+    assert result["requested_time"] is None
+    assert "Outside Venture" not in response.text
+    assert "@example.org" not in response.text
+    for question in ("Email all eligible Business Venture judges at 4pm tomorrow",
+                     "Invite Business Venture judges we haven’t contacted",
+                     "Invite all not yet contacted judges FOR Business Venture"):
+        assert ok(ask(client, question))["matched"] == result["matched"]
+    assert outreach_state() == before
+
+
+def test_ask_unsupported_operation_is_read_only(client):
+    login(client, "chair")
+    before = outreach_state()
+    assert ok(ask(client, "Approve and send every saved campaign")) == {"unsupported": True}
+    assert outreach_state() == before
+
+
+@pytest.fixture
+def mock_messages(monkeypatch):
+    """Use the installed SDK's real serialization with a network-free HTTP transport."""
+    requests = []
+    responses = []
+    sdk = atlas_intent.AsyncAnthropic
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        reply = responses.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return httpx.Response(200, json={
+            "id": "test", "type": "message", "role": "assistant", "model": "mock",
+            "stop_reason": "end_turn", "stop_sequence": None,
+            "content": [{"type": "text", "text": reply}],
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        })
+
+    def client(**kwargs):
+        assert kwargs["max_retries"] == 0 and kwargs["timeout"] <= 4
+        return sdk(**kwargs, http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+
+    monkeypatch.setattr(atlas_intent, "AsyncAnthropic", client)
+    monkeypatch.setattr(atlas_intent, "e2e_demo_mode", lambda: True)
+    monkeypatch.setenv("MIST_ATLAS_ANTHROPIC", "1")
+    monkeypatch.setenv("MIST_ATLAS_MODEL", "mock")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "mock-only")
+    return requests, responses
+
+
+def test_model_only_sees_markers_and_cannot_act(client, mock_messages, caplog):
+    requests, responses = mock_messages
+    login(client, "chair")
+    film = competition(client, "Short Film")
+    review(client, submit(client, film, name="Amal West", address="amal@example.org"))
+    submit(client, film, name="Sam Hall", address="sam@example.org")
+    before = outreach_state()
+    responses.append('{"intent":"first_wave","audience":"named","has_time":true}')
+    question = "Could we reach out to Amal West and Sam Hall for Short Film tomorrow at 5 pm?"
+    result = ok(ask(client, question))
+    assert [item["name"] for item in result["matched"]] == ["Amal West"]
+    assert result["unresolved"] == ["Sam Hall"] and result["requested_time"] == "tomorrow at 5 pm"
+    assert requests[0]["messages"] == [{"role": "user", "content": "reach out to [NAMES] for [COMPETITION] [TIME]"}]
+    assert "tools" not in requests[0]
+    assert all(word not in json.dumps(requests) + caplog.text
+               for word in ("Amal", "Sam Hall", "example.org", "tomorrow", "Short Film", "Assalamu", "mock-only"))
+    responses.append('{"intent":"first_wave","audience":"eligible","has_time":false}')
+    assert ok(ask(client, "Contact all not-yet-contacted judges for Short Film"))["matched"] == result["matched"]
+    assert len(requests) == 2
+    assert outreach_state() == before
+
+
+def test_bad_model_cannot_expand_scope_and_direct_requests_fall_back(client, mock_messages):
+    requests, responses = mock_messages
+    login(client, "chair")
+    before = outreach_state()
+    for invalid in (
+        "bad JSON",
+        '{"intent":"first_wave","audience":"eligible","has_time":false}',
+        '{"intent":"first_wave","audience":"named","has_time":false,"send":true}',
+        '{"intent":"first_wave","audience":"named","has_time":"false"}',
+        '{"intent":"schedule","audience":"named","has_time":false}',
+        httpx.ReadTimeout("fictional failure"),
+    ):
+        responses.append(invalid)
+        assert ok(ask(client, "Contact Avery Lee for Short Film")) == {"unsupported": True}
+    assert len(requests) == 6
+    for invalid in ("bad JSON", httpx.ReadTimeout("fictional failure")):
+        responses.append(invalid)
+        assert ok(ask(client, "First-wave emails to Avery Lee for Short Film"))["unresolved"] == ["Avery Lee"]
+    assert len(requests) == 8
+    assert outreach_state() == before
+
+
+def test_provider_gates_and_unsupported_questions(client, mock_messages, monkeypatch):
+    requests, _ = mock_messages
+    question = "Invite all eligible judges for Short Film"
+    login(client, "tech")
+    assert ask(client, question).status_code == 403
+    login(client, "chair")
+    assert ask(client, question, 2026).status_code == 409
+    for text in ("Invite all eligible judges for Short Film 2026", "Send all tickets",
+                 "Invite all eligible judges for Unknown", "Invite all eligible judges for Short Film and Business Venture"):
+        assert ok(ask(client, text)) == {"unsupported": True}
+    monkeypatch.delenv("MIST_ATLAS_ANTHROPIC")
+    assert "matched" in ok(ask(client, question))
+    monkeypatch.setenv("MIST_ATLAS_ANTHROPIC", "1")
+    monkeypatch.setattr(atlas_intent, "e2e_demo_mode", lambda: False)
+    assert "matched" in ok(ask(client, question))
+    assert requests == []
+
+
+def test_role_revocation_during_model_call_blocks_results(client, mock_messages, monkeypatch):
+    from mist.models import User
+
+    login(client, "competitions")
+
+    async def revoke(*_):
+        with SessionLocal() as db:
+            user = db.scalar(select(User).where(User.email == "competitions@example.com"))
+            user.role = "technology_administrator"
+            db.commit()
+        return True
+
+    monkeypatch.setattr(atlas_intent, "classify", revoke)
+    assert ask(client, "Invite all eligible judges for Short Film").status_code == 403

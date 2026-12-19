@@ -1,29 +1,82 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
-import { Bell, ChevronRight, Mail, Plus } from "lucide-react";
+import { Bell, ChevronRight, Mail, Plus, X } from "lucide-react";
 import { useData, useAction, Page, Row, date, requestKey } from "./api";
 import { Back, Badge, Empty, ErrorBox, Field, Heading, Loading, Modal, Pagination } from "./ui";
+import { RelativeTime } from "./RelativeTime";
 
 export function UnreadMarker({ count = 0 }: { count?: number }) {
   return count > 0 ? <span className="unread-marker" title={`${count} unread ${count === 1 ? "reply" : "replies"}`} aria-label={`${count} unread ${count === 1 ? "reply" : "replies"}`}>!</span> : null;
 }
 export function Notifications() {
-  const query = useData<{ unread_count: number; items: Row[] }>("/notifications");
+  const query = useData<{ unread_count: number; items: Array<{
+    id: string; title: string; body: string; href: string; created_at: string; read_at: string | null;
+  }> }>("/notifications");
   const action = useAction();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
-  return <>
-    <button className="notification-button" onClick={() => setOpen(true)} aria-label={`Notifications (${query.data?.unread_count || 0} unread)`}><Bell size={18} /> Notifications{(query.data?.unread_count || 0) > 0 && <span className="notification-count">{query.data?.unread_count}</span>}</button>
-    {open && <Modal title="Notifications" onClose={() => setOpen(false)}><ErrorBox error={query.error || action.error} />
-      <div className="notification-actions">
-        <button type="button" disabled={!query.data?.unread_count || action.isPending}
-          onClick={() => action.mutate({ path: "/notifications/read-all" })}>Mark all as read</button>
+  const popoverId = useId();
+  const control = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const count = query.data?.unread_count ?? 0;
+  function close() {
+    setOpen(false);
+    trigger.current?.focus();
+  }
+  useEffect(() => {
+    if (!open) return;
+    heading.current?.focus();
+    const dismiss = (event: PointerEvent) => {
+      if (event.target instanceof Node && !control.current?.contains(event.target)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", dismiss);
+    return () => document.removeEventListener("pointerdown", dismiss);
+  }, [open]);
+  return <div className="notification-control" ref={control} onKeyDown={event => {
+    if (event.key === "Escape" && open) {
+      event.stopPropagation();
+      close();
+    }
+  }} onBlur={event => {
+    if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+  }}>
+    <button type="button" ref={trigger} className="notification-button"
+      aria-label={`Notifications (${count} unread)`} aria-expanded={open}
+      aria-haspopup="dialog" aria-controls={open ? popoverId : undefined}
+      onClick={() => { if (open) close(); else { action.reset(); setOpen(true); } }}>
+      <Bell size={18} aria-hidden="true" /> <span className="notification-label">Notifications</span>
+      {count > 0 && <span aria-hidden="true" className="notification-count">{count}</span>}
+    </button>
+    {open && <div className="notification-popover" role="dialog" id={popoverId} aria-labelledby={`${popoverId}-title`}>
+      <div className="notification-heading">
+        <h2 ref={heading} tabIndex={-1} id={`${popoverId}-title`}>Notifications</h2>
+        <button type="button" className="notification-mark-all" aria-disabled={!count || action.isPending}
+          onClick={() => { if (count && !action.isPending) action.mutate({ path: "/notifications/read-all" }); }}>Mark all as read</button>
+        <button type="button" className="notification-close" aria-label="Close dialog" onClick={close}><X size={16} /></button>
       </div>
-      {query.isPending ? <Loading /> : !query.data?.items.length ? <Empty>No notifications yet.</Empty> : <div className="notification-list">{query.data.items.map(item => <button className={!item.read_at ? "notification-item unread" : "notification-item"} key={item.id} onClick={async () => {
-        try { await action.mutateAsync({ path: `/notifications/${item.id}/read` }); setOpen(false); navigate(item.href); } catch {}
-      }}><strong>{item.title}</strong><span>{item.body}</span><small>{date(item.created_at)}{!item.read_at ? " · Unread" : ""}</small></button>)}</div>}
-    </Modal>}
-  </>;
+      <ErrorBox error={query.error || action.error} />
+      {query.isPending ? <Loading /> : query.data && (!query.data.items.length ? <Empty>No notifications yet.</Empty> :
+        <ul className="notification-list">{query.data.items.map(item => <li key={item.id}>
+          <button type="button" className={item.read_at ? "notification-item" : "notification-item unread"}
+            aria-disabled={action.isPending} onClick={async () => {
+              if (action.isPending) return;
+              try {
+                if (!item.read_at) await action.mutateAsync({ path: `/notifications/${item.id}/read` });
+                close();
+                navigate(item.href);
+              } catch { /* Keep the drawer open so the user can see the request error. */ }
+            }}>
+            <span className="notification-dot" aria-hidden="true" />
+            <span className="notification-copy"><strong>{item.title}</strong>
+              {(item.body || !item.read_at) &&
+                <small>{item.body}{!item.read_at && (item.body ? " · Unread" : "Unread")}</small>}
+            </span>
+            <RelativeTime value={item.created_at} />
+          </button>
+        </li>)}</ul>)}
+    </div>}
+  </div>;
 }
 
 export function Conversations({ search, judgeId, page, onPage, returnTo }: { search: string; judgeId: string; page: number; onPage: (page: number) => void; returnTo: string }) {

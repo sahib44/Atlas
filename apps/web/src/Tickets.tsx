@@ -241,6 +241,8 @@ export function ReplyComposer({
 function TicketWorkspace({ id, listPath }: { id: string; listPath: string }) {
   const user = useUser();
   const [searchParams] = useSearchParams();
+  const draftParam = searchParams.get("draft");
+  const linkedDraft = draftParam && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(draftParam) ? draftParam.toLowerCase() : null;
   const query = useData<Row>(`/tickets/${id}`);
   const [messagePage, setMessagePage] = useState<number>();
   const [notePage, setNotePage] = useState(1);
@@ -255,7 +257,7 @@ function TicketWorkspace({ id, listPath }: { id: string; listPath: string }) {
   const notes = useData<Page>(`/tickets/${id}/notes?page=${notePage}&message_page=${visiblePage}`, !!messages.data);
   const activity = useData<Page>(`/tickets/${id}/activity?page=${activityPage}`, detailTab === "activity");
   const thread = useRef<HTMLDivElement>(null);
-  const reviews = useData<Page>(`/tickets/${id}/drafts`);
+  const reviews = useData<Page>(`/tickets/${id}/drafts${linkedDraft ? `?draft_id=${linkedDraft}` : ""}`);
   const action = useAction();
   const storageKey = `mist-ticket-draft:${user?.id}:${id}`;
   const [draft, setDraft] = useState<TicketComposerState>(() => {
@@ -276,18 +278,21 @@ function TicketWorkspace({ id, listPath }: { id: string; listPath: string }) {
   const reviewRequest = useRef<{ signature: string; id: string } | null>(null);
   const forwardRequest = useRef<{ signature: string; id: string } | null>(null);
   const isChair = can(user, "ticket_approve");
-  const linkedDraft = searchParams.get("draft");
+  const linkedReview = useRef<HTMLElement>(null);
   const loadedPage = messages.data?.page;
   useEffect(() => {
-    if (loadedPage && thread.current) thread.current.scrollTop = messagePage === undefined ? thread.current.scrollHeight : 0;
-  }, [loadedPage, messagePage]);
-  useEffect(() => {
-    if (linkedDraft && reviews.data) {
-      setDetailTab("details");
-      approvalPanel.current?.focus({ preventScroll: true });
-      approvalPanel.current?.scrollIntoView({ block: "nearest" });
+    if (loadedPage && thread.current && (!linkedDraft || messagePage !== undefined)) {
+      thread.current.scrollTop = messagePage === undefined ? thread.current.scrollHeight : 0;
     }
-  }, [linkedDraft, !!reviews.data]);
+  }, [loadedPage, messagePage, linkedDraft]);
+  useEffect(() => {
+    if (linkedDraft && reviews.data && query.data) {
+      setDetailTab("details");
+      const target = linkedReview.current || approvalPanel.current;
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: "nearest" });
+    }
+  }, [linkedDraft, !!reviews.data, !!query.data]);
   if (query.isPending) return <section className="ticket-pane ticket-conversation"><Loading /></section>;
   if (!query.data) return <section className="ticket-pane ticket-conversation"><ErrorBox error={query.error} /></section>;
   const ticket = query.data;
@@ -408,7 +413,9 @@ function TicketWorkspace({ id, listPath }: { id: string; listPath: string }) {
             : "Draft approved. The organizer can now send or save it.");
       } catch {}
     }
-    return <article id={`draft-${review.id}`} key={review.id} className={`ticket-review ${linkedDraft === review.id ? "highlighted-review" : ""}`}>
+    const isLinked = linkedDraft === review.id;
+    return <article id={`draft-${review.id}`} key={review.id} ref={isLinked ? linkedReview : undefined}
+      tabIndex={isLinked ? -1 : undefined} className={`ticket-review ${isLinked ? "highlighted-review" : ""}`}>
       <div className="ticket-review-meta"><strong>{review.author_name} · {review.kind === "notes" ? "Internal note" : "Public reply"}</strong><Badge value={review.status} /><time dateTime={review.created_at}>{date(review.created_at)}</time></div>
       {review.target_status && <small>Proposed status: {label(review.target_status)}</small>}
       {(canApproveForPublic || publicNoteApproval(review) || (review.kind === "messages" && review.body)) &&

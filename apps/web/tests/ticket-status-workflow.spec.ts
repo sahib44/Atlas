@@ -30,7 +30,8 @@ test("heads request chair approval, send status replies, organize notes and retu
   const newAlert = (await (await page.request.get("/api/notifications")).json()).items.find((item: any) => item.kind === "ticket" && item.ticket_id === ticketId);
   await page.locator(".topbar").getByRole("button", { name: /Notifications/ }).click();
   await page.getByRole("dialog").locator(".notification-item").filter({ hasText: title }).click();
-  expect((await (await page.request.get("/api/notifications")).json()).items.find((item: any) => item.id === newAlert.id).read_at).toBeNull();
+  expect((await (await page.request.get("/api/notifications")).json()).items.find((item: any) => item.id === newAlert.id).read_at).toBeTruthy();
+  expect((await (await page.request.get(`/api/tickets/${ticketId}`)).json()).status).toBe("new");
   await page.getByRole("button", { name: "Mark In Progress", exact: true }).click();
   await expect(page.locator(".ticket-thread-title .badge")).toContainText("In Progress");
   expect((await (await page.request.get("/api/notifications")).json()).items.find((item: any) => item.id === newAlert.id).read_at).toBeTruthy();

@@ -592,6 +592,17 @@ class Notification(Record, Base):
     read_at: Mapped[object | None] = mapped_column(DateTime(timezone=True))
 
 
+class NotificationRead(Base):
+    __tablename__ = "notification_reads"
+    notification_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("notifications.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    read_at: Mapped[object] = mapped_column(DateTime(timezone=True))
+
+
 class DirectoryBackup(Record, Base):
     __tablename__ = "directory_backups"
     created_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))

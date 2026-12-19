@@ -2,7 +2,8 @@
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from anyio import from_thread
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import String, and_, case, cast, func, or_, select, update
 from sqlalchemy.orm import aliased
 
@@ -10,15 +11,20 @@ from .assignments import (
     REQUIRED_JUDGES, contact_family, contact_has_email_conflict, ensure_contact_unambiguous, live_assignments,
     lock_assignments, outstanding_withdrawals, place_assignment, release_assignment, tournament_archive,
 )
-from .auth import allowed, fail, require
+from . import atlas_intent
+from .auth import allowed, current_user, fail, require, session_user
 from .competition_catalog import CATEGORIES
 from .db import get_db, now
 from .inbox import notify
-from .models import Audit, Engagement, Judge, Notification, OfficialJudgeAssignment, PilotCompetition, PilotNomination, RetainedSuppression, User
-from .schemas import JudgeDetailsIn, OfficialAssignmentIn, Page, PilotStatusIn, RecruitmentIn, RecruitmentReview
+from .models import Audit, Campaign, Recipient, Engagement, Judge, Notification, OfficialJudgeAssignment, Outbound, PilotCompetition, PilotNomination, RetainedSuppression, User
+from .pilots import active_competitions, tournament_options
+from .schemas import AtlasQuestion, FirstWaveIn, JudgeDetailsIn, OfficialAssignmentIn, Page, PilotStatusIn, RecruitmentIn, RecruitmentResponseIn, RecruitmentReview
 from .services import audit, clean, contact_email, email, email_address_matches, get, lock_contact_writes, serialize, write_judge
 
 router = APIRouter(prefix="/api/recruitment")
+RESPONSE_THANKS_PREFIX = "judge-thanks:"
+RESPONSE_THANKS_NO_ADDRESS = "No valid judge email address"
+
 
 def email_contacts(address):
     return select(Judge).where(Judge.merged_into_id.is_(None), email_address_matches([email(address)]))
@@ -232,14 +238,125 @@ def confirm_request(id: UUID, user=Depends(require("judges")), db=Depends(get_db
     competition = target_competition(db, record.pilot_id)
     if record.review_status != "approved":
         fail("approval_required", "An approved request is required to confirm this judge.", 409)
+    assignment = place_recruitment_assignment(db, competition, id, user)
+    db.commit()
+    return serialize(assignment)
+
+
+def place_recruitment_assignment(db, competition, nomination_id, user):
     occupied = set(db.scalars(live_assignments().with_only_columns(OfficialJudgeAssignment.slot_number)
                               .where(OfficialJudgeAssignment.competition_id == competition.id)))
     slot = next((number for number in range(1, REQUIRED_JUDGES + 1) if number not in occupied), None)
     if slot is None:
         fail("competition_full", f"{competition.name} already has three confirmed judges.", 409)
-    assignment = place_assignment(db, competition, OfficialAssignmentIn(nomination_id=id, slot_number=slot), user)
+    return place_assignment(db, competition, OfficialAssignmentIn(nomination_id=nomination_id, slot_number=slot), user)
+
+
+def response_thanks_key(nomination_id, request_id, status):
+    return f"{RESPONSE_THANKS_PREFIX}{nomination_id.hex}:{request_id.hex}:{status}"
+
+
+def candidate_address(judge):
+    try:
+        return contact_email(judge.primary_email or judge.alternate_email, optional=True)
+    except HTTPException:
+        return ""
+
+
+def queue_response_thanks(db, user, judge, competition, status, key):
+    address = candidate_address(judge)
+    if not address:
+        reason = RESPONSE_THANKS_NO_ADDRESS
+    elif contact_suppressed(db, address, judge.id):
+        reason = "Do not contact"
+    elif contact_has_email_conflict(db, judge):
+        reason = "Resolve contacts that share an email address before continuing"
+    else:
+        reason = ""
+    if status == "accepted":
+        subject = f"Thank you for agreeing to judge {competition.name}"
+        thanks = f"Thank you for agreeing to judge {competition.name} at MIST NJ. We’ll follow up with next steps."
+    else:
+        subject = f"Thank you for considering judging {competition.name}"
+        thanks = f"Thank you for replying and considering the invitation to judge {competition.name} at MIST NJ."
+    message = Outbound(recipient_email=address, recipient_name=judge.display_name,
+                       subject=subject, body_text=f"Hi {judge.display_name},\n\n{thanks}\n\nMIST NJ Competitions",
+                       idempotency_key=key, provider="mock", status="cancelled" if reason else "queued", last_error=reason)
+    db.add(message)
+    audit(db, user, "message.delivery_cancelled" if reason else "message.queued", message,
+          f"Sandbox judge thank-you {'cancelled' if reason else 'queued'}",
+          after={"status": message.status, "reason": reason})
+    return message
+
+
+def response_thanks_view(db, record, status, message):
+    assignment_id = None
+    if status == "accepted":
+        assignment_id = db.scalar(live_assignments().with_only_columns(OfficialJudgeAssignment.id).where(
+            OfficialJudgeAssignment.competition_id == record.pilot_id,
+            OfficialJudgeAssignment.judge_id == record.judge_id,
+        ))
+    return {"status": status, "assignment_id": assignment_id, "message_id": message.id,
+            "message_status": "no_address" if message.last_error == RESPONSE_THANKS_NO_ADDRESS else message.status}
+
+
+def response_thanks_delivery(db, message):
+    try:
+        _, nomination_key, _, status = message.idempotency_key.split(":")
+        nomination_id = UUID(hex=nomination_key)
+    except ValueError:
+        return "Judge response reference is invalid"
+    if status not in {"accepted", "declined"}:
+        return "Judge response reference is invalid"
+    record = db.get(PilotNomination, nomination_id)
+    if (not record or record.review_status != "approved" or record.status != status
+            or not record.responded_at or record.responded_at > message.created_at):
+        return "Judge response changed"
+    judge = db.get(Judge, record.judge_id)
+    if not judge or judge.merged_into_id:
+        return "Contact changed"
+    if contact_suppressed(db, message.recipient_email, judge.id):
+        return "Do not contact"
+    if candidate_address(judge) != message.recipient_email:
+        return "Judge email address changed"
+    competition = db.get(PilotCompetition, record.pilot_id)
+    if not competition:
+        return "Competition is inactive"
+    if status == "accepted" and not db.scalar(live_assignments().with_only_columns(OfficialJudgeAssignment.id).where(
+        OfficialJudgeAssignment.competition_id == competition.id, OfficialJudgeAssignment.judge_id == judge.id,
+    )):
+        return "Judge assignment changed"
+    return outreach_block(db, competition, message.recipient_email, judge.id, allow_declined=status == "declined")
+
+
+@router.post("/{id}/finalize-response")
+def finalize_response(id: UUID, data: RecruitmentResponseIn, user=Depends(require("judges")), db=Depends(get_db)):
+    lock_assignments(db)
+    record = get(db, PilotNomination, id, True)
+    key = response_thanks_key(id, data.request_id, data.status)
+    other_status = "declined" if data.status == "accepted" else "accepted"
+    prior = db.scalar(select(Outbound).where(Outbound.idempotency_key.in_(
+        [key, response_thanks_key(id, data.request_id, other_status)],
+    )))
+    if prior:
+        if prior.idempotency_key != key:
+            fail("request_reused", "This response request was already used for a different decision.", 409)
+        return response_thanks_view(db, record, data.status, prior)
+    if record.review_status != "approved":
+        fail("approval_required", "An approved request is required to save this response.", 409)
+    if record.updated_at != data.version:
+        fail("request_changed", "The request changed. Refresh and review the latest details.", 409)
+
+    lock_contact_writes(db)
+    competition = target_competition(db, record.pilot_id)
+    judge = get(db, Judge, record.judge_id)
+    update_response(db, record, data.status, user)
+    if data.status == "accepted":
+        place_recruitment_assignment(db, competition, id, user)
+    message = queue_response_thanks(db, user, judge, competition, data.status, key)
+    result = response_thanks_view(db, record, data.status, message)
     db.commit()
-    return serialize(assignment)
+    return result
 
 
 @router.post("/assignments/{id}/withdraw")
@@ -333,7 +450,7 @@ def edit_candidate_details(id: UUID, data: JudgeDetailsIn, user=Depends(require(
     return serialize(record)
 
 
-def recruitment_rows(event_year):
+def recruitment_rows(event_year=None):
     assigned = select(OfficialJudgeAssignment.id).where(
         OfficialJudgeAssignment.competition_id == PilotCompetition.id,
         OfficialJudgeAssignment.judge_id == Judge.id, OfficialJudgeAssignment.released_at.is_(None),
@@ -352,19 +469,26 @@ def recruitment_rows(event_year):
     has_canonical_request = select(canonical_request.id).where(
         canonical_request.judge_id == Judge.id, canonical_request.pilot_id == PilotNomination.pilot_id,
     ).correlate(Judge, PilotNomination).exists()
+    tournament_year = PilotCompetition.event_year if event_year is None else event_year
     returning = select(Engagement.id).where(Engagement.judge_id == Judge.id,
-        Engagement.event_year < event_year).correlate(Judge).exists()
+        Engagement.event_year < tournament_year).correlate(Judge, PilotCompetition).exists()
     previously_assigned = select(OfficialJudgeAssignment.id).where(OfficialJudgeAssignment.judge_id.in_(contact_family(Judge.id)),
-        OfficialJudgeAssignment.event_year < event_year).correlate(Judge).exists()
+        OfficialJudgeAssignment.event_year < tournament_year).correlate(Judge, PilotCompetition).exists()
     statement = select(PilotNomination, PilotCompetition, Judge, submitter.full_name, stage, archive,
                        returning | previously_assigned).select_from(PilotNomination).join(PilotCompetition, PilotNomination.pilot_id == PilotCompetition.id
         ).join(original_contact, PilotNomination.judge_id == original_contact.id
         ).join(Judge, Judge.id == func.coalesce(original_contact.merged_into_id, original_contact.id)
         ).outerjoin(submitter, PilotNomination.requested_by == submitter.id
-        ).where(PilotCompetition.event_year == event_year, or_(
+        ).where(or_(
             original_contact.merged_into_id.is_(None), ~has_canonical_request, PilotNomination.status == "declined",
         ))
+    if event_year is not None:
+        statement = statement.where(PilotCompetition.event_year == event_year)
     return statement, stage, archive, submitter
+
+
+def pending_review(stage, archive):
+    return and_(stage != "confirmed", archive == "", PilotNomination.review_status == "pending")
 
 
 def candidate_view(row):
@@ -388,7 +512,7 @@ def candidates(
     scope = stage != "confirmed"
     filters = {
         "pipeline": and_(scope, archive == ""),
-        "requests": and_(scope, archive == "", PilotNomination.review_status == "pending"),
+        "requests": pending_review(stage, archive),
         "outreach": and_(scope, archive == "", PilotNomination.review_status == "approved"),
         "notes": and_(scope, archive == "", PilotNomination.request_notes != ""),
         "archive": archive != "",
@@ -549,3 +673,99 @@ def outreach_block(db, competition, address, judge_id=None, allow_declined=False
         if nomination.status == "declined" and not (allow_declined and competition and nomination.review_status == "approved"):
             return "Judge declined this competition"
     return ""
+
+
+def first_wave_eligible(db, competition, nomination, judge):
+    if (nomination.review_status != "approved" or nomination.status != "to_contact"
+            or nomination.last_contacted_at or nomination.responded_at or judge.merged_into_id):
+        return False
+    address = candidate_address(judge)
+    if not address or contact_suppressed(db, address, judge.id):
+        return False
+    if db.scalar(live_assignments().where(
+        OfficialJudgeAssignment.event_year == competition.event_year,
+        OfficialJudgeAssignment.judge_id == judge.id,
+    ).limit(1)):
+        return False
+    if db.scalar(select(Recipient.id).join(Campaign).where(
+        Campaign.pilot_competition_id == competition.id, Recipient.status.in_(["queued", "sent"]),
+        or_(Recipient.judge_id == judge.id, Recipient.recipient_email == address),
+    ).limit(1)):
+        return False
+    return not outreach_block(db, competition, address, judge.id)
+
+
+@router.post("/first-wave")
+def first_wave(data: FirstWaveIn, user=Depends(require("judges")), db=Depends(get_db)):
+    """Resolve names only inside the active competition. This operation never creates a draft."""
+    if not allowed(user, "campaigns"):
+        fail("forbidden", "Campaign access is required.", 403)
+    return resolve_first_wave(db, data.competition, data.names)
+
+
+@router.post("/ask")
+def ask_recruitment(data: AtlasQuestion, request: Request, user=Depends(require("judges")), db=Depends(get_db)):
+    if not allowed(user, "campaigns"):
+        fail("forbidden", "Campaign access is required.", 403)
+    if data.event_year != 2027 or tournament_options(db)["default_year"] != data.event_year:
+        fail("wrong_tournament", "Select the active tournament with an available template.", 409)
+    intent = atlas_intent.parse_request(data.question)
+    if not intent:
+        return {"unsupported": True}
+    if atlas_intent.enabled():
+        # Don't keep a database connection or rely on stale permissions during a model call.
+        db.rollback()
+        audience = "eligible" if intent.names is None else "named"
+        supported = from_thread.run(atlas_intent.classify, intent.action, audience, intent.requested_time is not None)
+        user = current_user(session_user(request, db), db)
+        if not allowed(user, "campaigns") or not allowed(user, "judges"):
+            fail("forbidden", "Judge and campaign access are required.", 403)
+    else:
+        supported = intent.action in atlas_intent.DIRECT
+    if not supported:
+        return {"unsupported": True}
+    wave = resolve_first_wave(db, intent.competition, intent.names)
+    wave.setdefault("excluded_count", len(wave["unresolved"]))
+    return {**wave, "requested_time": intent.requested_time}
+
+
+def resolve_first_wave(db, competition_name, names):
+    year = tournament_options(db)["default_year"]
+    competitions = db.scalars(active_competitions().where(
+        PilotCompetition.event_year == year, PilotCompetition.category_slug == "group-projects",
+        PilotCompetition.name.in_(atlas_intent.COMPETITIONS),
+        func.lower(PilotCompetition.name) == " ".join(competition_name.lower().split()),
+    ).limit(2)).all()
+    if len(competitions) != 1 or year != 2027:
+        fail("template_unavailable", "No first-wave template for this competition in the active season.", 404)
+
+    competition = competitions[0]
+
+    def key(name):
+        return " ".join(name.casefold().split())
+
+    bulk = names is None
+    requested = {key(name): name for name in names or []}
+    candidates = {name: [] for name in requested}
+    # Consider namesakes before filtering eligibility. A pending namesake still makes a name ambiguous.
+    rows = select(PilotNomination, Judge).join(Judge).where(PilotNomination.pilot_id == competition.id)
+    for nomination, judge in db.execute(rows):
+        name = key(judge.display_name)
+        if bulk or name in candidates:
+            candidates.setdefault(name, []).append((nomination, judge))
+
+    matched, unresolved = [], []
+    excluded = 0
+    for name, options in candidates.items():
+        if len(options) == 1 and first_wave_eligible(db, competition, *options[0]):
+            judge = options[0][1]
+            matched.append({"id": str(judge.id), "name": judge.display_name})
+        elif bulk:
+            excluded += len(options)
+        else:
+            unresolved.append(requested[name])
+    if len(matched) > 50:
+        fail("recipient_limit", "More than 50 eligible judges. Please specify up to 50 names.")
+    return {"event_year": year, "competition_id": str(competition.id), "competition": competition.name,
+            **({"excluded_count": excluded} if bulk else {}),
+            "matched": matched, "unresolved": unresolved}

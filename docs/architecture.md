@@ -140,3 +140,24 @@ index and constraint operations, plus a ticket-number sequence. No runtime
 
 The final suite and migration consistency check passed. See validation.md for
 exact results and requirements-matrix.md for the implementation map.
+
+## Ask Atlas recruitment preview
+
+The panel posts invitation questions to `/api/recruitment/ask`. Atlas resolves the
+active tournament, competition and recipients locally. Try “Invite all eligible
+judges for Short Film tomorrow at 5 pm” or “First-wave emails to Avery Lee for
+Business Venture”. Only these two 2027 templates are available. Requested times
+are review notes. Opening Campaigns does not save a draft, schedule or send mail.
+
+The local parser works without credentials. The optional Anthropic Messages
+classifier is restricted to the disposable `mist_e2e` sandbox with
+`MIST_E2E_DEMO_ACCOUNTS=1`. After separate approval for a synthetic API call,
+inject `MIST_ATLAS_ANTHROPIC=1`, `MIST_ATLAS_MODEL` and `ANTHROPIC_API_KEY` into
+the API service only via a private local override. Keep them out of the web
+build, worker and version control. Remove the flag to disable it.
+
+The SDK receives only an allowlisted phrase and markers for audience,
+competition and timing. It may classify extra phrasing such as “Could we reach
+out to Avery Lee for Short Film?” It cannot supply recipients or tool calls.
+On timeout or invalid output, only deterministic phrases are accepted. Tests
+use a mock HTTP transport and require no provider account.

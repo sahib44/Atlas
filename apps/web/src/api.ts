@@ -104,7 +104,7 @@ export function useData<T = any>(path: string, enabled = true) {
     enabled,
     retry: false,
     refetchInterval:
-      ["/accounts", "/audit-events", "/recruitment", "/outbox", "/campaigns", "/notifications", "/conversations", "/competitions", "/judge-directory", "/dashboard", "/tickets", "/imports", "/duplicates", "/judges", "/recipient-search"].some(prefix => path.startsWith(prefix))
+      ["/accounts", "/approvals", "/submissions", "/audit-events", "/recruitment", "/outbox", "/campaigns", "/notifications", "/conversations", "/competitions", "/judge-directory", "/dashboard", "/tickets", "/imports", "/duplicates", "/judges", "/recipient-search"].some(prefix => path.startsWith(prefix))
         ? 3000
         : false,
   });

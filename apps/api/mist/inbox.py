@@ -2,12 +2,13 @@
 import re
 from uuid import UUID
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import and_, select, func, or_, update, union_all, literal
+from sqlalchemy import DateTime, and_, delete, select, func, or_, update, union_all, literal
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import aliased
 from .assignments import contact_family
 from .auth import require, current_user, allowed, fail
 from .db import get_db, now
-from .models import Judge, Recipient, Campaign, InboundMessage, Notification, PilotCompetition, Ticket, TicketMessage, Committee, ticket_sequence
+from .models import Judge, Recipient, Campaign, InboundMessage, Notification, NotificationRead, PilotCompetition, Ticket, TicketMessage, Committee, ticket_sequence
 from .schemas import IncomingEmail, ConversationRead, Page
 from .services import audit, get, serialize, contact_email, clean, email_address_matches
 
@@ -21,6 +22,7 @@ def notify(db, kind, title, body, href, **links):
         if existing:
             existing.read_at = None
             existing.body = body
+            db.execute(delete(NotificationRead).where(NotificationRead.notification_id == existing.id))
             return existing
     item = Notification(kind=kind, title=title, body=body, href=href, **links)
     db.add(item)
@@ -32,6 +34,9 @@ def notification_scope(user):
     clauses = []
     if allowed(user, "campaigns"):
         clauses.append(Notification.kind.in_(["judge_reply", "delivery_failed"]) & Notification.ticket_id.is_(None))
+        clauses.append(and_(Notification.kind == "campaign_approved", Notification.recipient_user_id == user.id))
+        if allowed(user, "approve"):
+            clauses.append(Notification.kind == "campaign_approval_requested")
     if allowed(user, "recruitment_review"):
         clauses.append(Notification.kind == "judge_request")
     if allowed(user, "judges"):
@@ -44,33 +49,53 @@ def notification_scope(user):
     return select(Notification).where(or_(*clauses) if clauses else False).where(or_(Notification.recipient_user_id.is_(None), Notification.recipient_user_id == user.id))
 
 
+def with_read_receipts(stmt, user):
+    return stmt.outerjoin(NotificationRead, and_(
+        NotificationRead.notification_id == Notification.id,
+        NotificationRead.user_id == user.id,
+    ))
+
+
 @router.get("/notifications")
 def notifications(user=Depends(current_user), db=Depends(get_db)):
-    stmt = notification_scope(user)
-    unread = db.scalar(select(func.count()).select_from(stmt.where(Notification.read_at.is_(None)).subquery()))
-    return {"unread_count": unread, "items": [serialize(n) for n in db.scalars(stmt.order_by(Notification.read_at.is_not(None), Notification.created_at.desc()).limit(100))]}
+    stmt = with_read_receipts(notification_scope(user), user)
+    read_at = func.coalesce(NotificationRead.read_at, Notification.read_at)
+    unread_count = func.count().filter(read_at.is_(None)).over()
+    rows = db.execute(stmt.add_columns(read_at, unread_count).order_by(
+        read_at.is_not(None), Notification.created_at.desc(), Notification.id
+    ).limit(100)).all()
+    items = []
+    for notification, viewer_read_at, _ in rows:
+        item = {**serialize(notification), "read_at": viewer_read_at}
+        if notification.kind == "judge_reply" and notification.judge_id:
+            item["href"] = f"/campaigns/conversations/judges/{notification.judge_id}"
+        items.append(item)
+    return {"unread_count": rows[0][2] if rows else 0, "items": items}
 
 
 @router.post("/notifications/read-all")
 def read_all_notifications(user=Depends(current_user), db=Depends(get_db)):
-    unread_ids = notification_scope(user).with_only_columns(Notification.id).where(Notification.read_at.is_(None))
-    db.execute(update(Notification).where(
-        Notification.id.in_(unread_ids), Notification.read_at.is_(None),
-    ).values(read_at=now()))
+    unread = with_read_receipts(notification_scope(user), user).where(
+        Notification.read_at.is_(None), NotificationRead.read_at.is_(None)
+    ).with_only_columns(Notification.id, literal(user.id), literal(now(), DateTime(timezone=True)))
+    db.execute(insert(NotificationRead).from_select(
+        ("notification_id", "user_id", "read_at"), unread
+    ).on_conflict_do_nothing())
     db.commit()
     return {"ok": True}
 
 
 @router.post("/notifications/{id}/read")
 def read_notification(id: UUID, user=Depends(current_user), db=Depends(get_db)):
-    item = db.scalar(notification_scope(user).where(Notification.id == id).with_for_update())
-    if not item:
+    item_id = db.scalar(notification_scope(user).where(Notification.id == id).with_only_columns(Notification.id))
+    if not item_id:
         fail("not_found", "Notification not found.", 404)
-    # Judge replies stay unread until their conversation is opened.
-    ticket_still_new = item.kind == "ticket" and item.ticket_id and db.get(Ticket, item.ticket_id).status == "new"
-    if item.kind != "judge_reply" and not ticket_still_new:
-        item.read_at = now()
-        db.commit()
+    # Drawer reads acknowledge only this account. Tickets and conversations
+    # still manage their operational unread markers through the original flows.
+    db.execute(insert(NotificationRead).values(
+        notification_id=item_id, user_id=user.id, read_at=now(),
+    ).on_conflict_do_nothing())
+    db.commit()
     return {"ok": True}
 
 
@@ -225,7 +250,8 @@ def receive(data: IncomingEmail, user=Depends(require("campaigns")), db=Depends(
         campaign = db.get(Campaign, recipient.campaign_id) if recipient else None
         message.competition_id = campaign.pilot_competition_id if campaign else None
         db.flush()
-        notification = notify(db, "judge_reply", f"{judge.display_name} replied", message.subject, f"/campaigns?judge={judge.id}", judge_id=judge.id)
+        notification = notify(db, "judge_reply", f"{judge.display_name} replied", message.subject,
+                              f"/campaigns/conversations/judges/{judge.id}", judge_id=judge.id)
         # The same timestamp lets the read cursor acknowledge the associated alert.
         notification.created_at = message.created_at
     else:

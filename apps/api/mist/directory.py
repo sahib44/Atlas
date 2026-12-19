@@ -133,7 +133,7 @@ def download_backup(id: UUID, user=Depends(require("delete")), db=Depends(get_db
     backup = db.get(DirectoryBackup, id)
     if not backup:
         fail("not_found", "Backup not found.", 404)
-    return Response(backup.content, media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f"attachment; filename=mist-deck-judges-backup-{backup.created_at:%Y%m%d-%H%M%S}.csv"})
+    return Response(backup.content, media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f"attachment; filename=mist-atlas-judges-backup-{backup.created_at:%Y%m%d-%H%M%S}.csv"})
 
 
 @router.post("/clear")
@@ -266,7 +266,7 @@ def confirmed_export(
             "name", "email", "phone", "category", "competition", "slot_number", "created_at", "qualification", "notes", "event_year",
         )])
     return Response(("\ufeff" + output.getvalue()).encode("utf-8"), media_type="text/csv; charset=utf-8",
-                    headers={"Content-Disposition": f"attachment; filename=mist-deck-confirmed-{event_year}.csv"})
+                    headers={"Content-Disposition": f"attachment; filename=mist-atlas-confirmed-{event_year}.csv"})
 
 
 @router.get("/options")

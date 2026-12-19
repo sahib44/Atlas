@@ -1,3 +1,4 @@
+import { AtlasLauncher } from "./FirstWave";
 import { createContext, useContext, useState, useEffect, useRef, lazy, Suspense } from "react";
 import {
   Routes,
@@ -28,6 +29,7 @@ import {
   EyeOff,
   LoaderCircle,
   UserCog,
+  SquareCheck,
 } from "lucide-react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
@@ -36,6 +38,7 @@ import { SessionScope, api, sessionQueryKey, useSession, useData, useAction, Use
 import { useQueryClient } from "@tanstack/react-query";
 import { ErrorBox, Loading, HistoryBack, Modal } from "./ui";
 import { Dashboard, AuditPage } from "./Overview";
+import { Approvals, approvalWorkspace } from "./Approvals";
 import { JudgeConversation, Notifications } from "./Inbox";
 import { Profile } from "./Profile";
 import { AccountAccessForm, accountAccessCopy, type AccountAccessKind, useAccountLinkToken, UserManagement } from "./Accounts";
@@ -297,6 +300,7 @@ const navGroups = [
 ] as const;
 
 function WorkspaceNavigation({ user, onNavigate }: { user: User; onNavigate?: () => void }) {
+  const approvals = approvalWorkspace(user);
   return <div className="sidebar-navigation">
     {navGroups.map(group => {
       const items = group.items.filter(([path, , , permission]) =>
@@ -311,6 +315,11 @@ function WorkspaceNavigation({ user, onNavigate }: { user: User; onNavigate?: ()
             <span className="nav-text">{name}</span>
           </NavLink>
         ))}
+        {group.label === "Workspace" && approvals && <NavLink onClick={onNavigate} to={approvals.to}
+          title={approvals.label} aria-label={approvals.label}>
+          <SquareCheck size={18} aria-hidden="true" />
+          <span className="nav-text">{approvals.label}</span>
+        </NavLink>}
       </nav>;
     })}
   </div>;
@@ -334,6 +343,14 @@ function WorkspaceAccount({ user, onSignOut, onOpenProfile }: { user: User; onSi
     </button>
   </div>;
 }
+function AccessRestricted() {
+  return <div className="empty">
+    <h1>Access restricted</h1>
+    <p>Your role does not have permission to open this module.</p>
+    <Link to="/dashboard">Return to overview</Link>
+  </div>;
+}
+
 function Guard({
   permission,
   children,
@@ -342,15 +359,7 @@ function Guard({
   children: React.ReactNode;
 }) {
   const user = useUser();
-  return can(user, permission) ? (
-    children
-  ) : (
-    <div className="empty">
-      <h1>Access restricted</h1>
-      <p>Your role does not have permission to open this module.</p>
-      <Link to="/dashboard">Return to overview</Link>
-    </div>
-  );
+  return can(user, permission) ? children : <AccessRestricted />;
 }
 function BackgroundNotice() {
   const user = useUser();
@@ -385,6 +394,7 @@ export default function App() {
   const auth = useSession();
   const cache = useQueryClient();
   const user = auth.data;
+  const approvals = approvalWorkspace(user);
   const scope = user ? JSON.stringify([user.id, user.role, [...user.permissions].sort(), user.managed_account, user.department?.slug, user.recovery_required]) : "";
   const previousScope = useRef("");
   useEffect(() => {
@@ -400,7 +410,7 @@ export default function App() {
   const [collapsed, setCollapsed] = useState(
     () => window.localStorage.getItem("mist-sidebar-collapsed") === "true",
   );
-  const { pathname } = useLocation();
+  const { pathname, key: routeKey } = useLocation();
   const accountPath = pathname.replace(/\/$/, "");
   const accountAccess = accountAccessRoutes[accountPath];
   const judgeWorkspace = pathname === "/recruitment" || pathname === "/judges";
@@ -511,6 +521,8 @@ export default function App() {
                 element={<Navigate to="/dashboard" replace />}
               />
               <Route path="/dashboard" element={<Dashboard />} />
+              <Route path="/approvals" element={approvals?.to === "/approvals" ? <Approvals key="review" reviewer /> : <AccessRestricted />} />
+              <Route path="/my-submissions" element={approvals?.to === "/my-submissions" ? <Approvals key="submissions" reviewer={false} /> : <AccessRestricted />} />
               <Route path="/profile" element={<Profile user={user} />} />
               <Route path="/user-management" element={<Guard permission="manage_accounts"><UserManagement /></Guard>} />
               <Route path="/judges" element={<Suspense fallback={<Loading />}><JudgeDirectory /></Suspense>} />
@@ -584,7 +596,7 @@ export default function App() {
                 path="/campaigns/new"
                 element={
                   <Guard permission="campaigns">
-                    <CampaignNew />
+                    <CampaignNew key={routeKey} />
                   </Guard>
                 }
               />
@@ -652,6 +664,7 @@ export default function App() {
               />
             </Routes>
           </main>
+          {can(user, "judges") && <AtlasLauncher key={scope + pathname} user={user} />}
           <footer className="footer">
             MIST Atlas <span>Local prototype · Sandbox email</span>
           </footer>

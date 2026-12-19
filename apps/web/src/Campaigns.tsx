@@ -1,3 +1,4 @@
+import { invitation, MessagePreview, type Wave } from "./FirstWave";
 import { useEffect, useRef, useState } from "react";
 import {
   Link,
@@ -9,7 +10,7 @@ import {
 import { Ban, ChevronRight, CircleAlert, Clock, FileText, Mail, Megaphone, MessageSquare, Paperclip, Plus, Search, Send, ShieldCheck, Users } from "lucide-react";
 import { useData, useAction, api, Page, Row, can, label, date, requestId } from "./api";
 import { useUser } from "./App";
-import { RecipientPicker, EmailRecipient } from "./Recipients";
+import { RecipientChips, RecipientPicker, EmailRecipient } from "./Recipients";
 import { Conversations, SimulateIncoming } from "./Inbox";
 import "./campaigns.css";
 import {
@@ -145,7 +146,11 @@ export function CampaignNew() {
   const pilotId = params.get("competition_id") || params.get("pilot_id");
   const pilot = useData<Row>(`/competitions/${pilotId}`, !!pilotId);
   const location = useLocation();
-  const ids: string[] = location.state?.judge_ids || [];
+  const user = useUser();
+  const wave: Wave | undefined = user && location.state?.owner === user.id
+    && location.state.wave.competition_id === pilotId ? location.state.wave : undefined;
+  const prepared = wave && invitation(wave.competition, wave.event_year);
+  const ids: string[] = wave?.matched.map(m => m.id) ?? location.state?.judge_ids ?? [];
   const workspaceReturn = location.state?.workspaceReturn || "/campaigns";
   const backTo = pilotId && pilot.data ? `/competitions/${pilot.data.category_slug}/${pilotId}` : location.state?.composeReturn || workspaceReturn;
   const backLabel = pilotId ? "Competition" : location.state?.composeReturn ? "Conversation" : "Campaigns";
@@ -164,8 +169,9 @@ export function CampaignNew() {
   const [created, setCreated] = useState<Row | null>(null);
   const [fileError, setFileError] = useState<unknown>();
   const [template, setTemplate] = useState("");
-  const [subject, setSubject] = useState("");
-  const [body, setBody] = useState("");
+  const [subject, setSubject] = useState(prepared?.subject || "");
+  const [body, setBody] = useState(prepared?.body || "");
+  const incomplete = !!wave && /{{\s*verify_/.test(subject + body);
   const [fileCount, setFileCount] = useState(0);
   const [usedTemplate, setUsedTemplate] = useState(false);
   const detailPath = (id: string) => `/campaigns/${id}`;
@@ -190,10 +196,11 @@ export function CampaignNew() {
       <form
         onSubmit={async (e) => {
           e.preventDefault();
-          if (submittingDraft.current || created) return;
+          if (submittingDraft.current || created || incomplete) return;
           const fd = new FormData(e.currentTarget);
           const payload = {
             name: fd.get("name"),
+            ...(wave && { first_wave_names: wave.matched.filter(m => recipients.some(r => r.judge_id === m.id)).map(m => m.name) }),
             subject_template: fd.get("subject"),
             body_template: fd.get("body"),
             judge_ids: recipients.filter(r => r.judge_id).map(r => r.judge_id),
@@ -242,16 +249,23 @@ export function CampaignNew() {
         <div className="outreach-split">
           <div className="outreach-main">
             <Panel title="Recipients">
+              {wave?.requested_time && <p>Requested timing · {wave.requested_time}. Nothing has been scheduled.</p>}
+              {wave && wave.excluded_count > 0 && !wave.unresolved.length &&
+                <p>Excluded {wave.excluded_count} nominations without a unique eligible match.</p>}
+              {!!wave?.unresolved.length && <p>Needs review · {wave.unresolved.join(", ")}. Excluded from this draft.</p>}
+              {wave && initialized && initial.data?.length !== ids.length && <p role="alert">Some judges are no longer available. Check the selection.</p>}
               <fieldset className="outreach-fieldset" disabled={ids.length > 0 && !initialized}>
                 <legend className="outreach-sr-only">Campaign recipients</legend>
-                <RecipientPicker recipients={recipients} onChange={setRecipients} />
+                {wave ? <RecipientChips recipients={recipients} onChange={setRecipients} /> : <RecipientPicker recipients={recipients} onChange={setRecipients} />}
               </fieldset>
               {ids.length > 0 && initial.isPending && <Loading />}
               <ErrorBox error={initial.error} />
             </Panel>
             <Panel title="Message">
+              {incomplete && <p role="status">Replace each verify_ placeholder with confirmed information before saving.</p>}
               <Field label="Subject"><input name="subject" required value={subject} onChange={event => setSubject(event.target.value)} /></Field>
               <Field label="Email body"><textarea name="body" rows={7} required value={body} onChange={event => setBody(event.target.value)} /></Field>
+              {prepared && <details><summary>Preview invitation</summary><MessagePreview body={body} /></details>}
               <div className="outreach-message-tools">
                 <Field label="Message template">
                   <select value={template} onChange={event => setTemplate(event.target.value)}>
@@ -285,7 +299,7 @@ export function CampaignNew() {
           </div>
           <aside className="outreach-side">
             <Panel title="Campaign summary">
-              <Field label="Campaign name"><input name="name" required /></Field>
+              <Field label="Campaign name"><input name="name" defaultValue={wave && `${wave.competition} first wave · ${wave.event_year}`} required /></Field>
               <ul className="outreach-summary-list">
                 <li><Users size={16} /> {recipients.length} selected {recipients.length === 1 ? "recipient" : "recipients"}</li>
                 {pilot.data?.name && <li><Megaphone size={16} /> {pilot.data.name}</li>}
@@ -308,7 +322,7 @@ export function CampaignNew() {
         <ErrorBox error={action.error} />
         <div className="form-footer">
           <Link className="button" to={backTo}>Cancel</Link>
-          <button className="primary" disabled={savingDraft || !!created || !recipients.length || (ids.length > 0 && !initialized)}>
+          <button className="primary" disabled={incomplete || savingDraft || !!created || !recipients.length || (ids.length > 0 && !initialized)}>
             <Mail size={16} /> {savingDraft ? "Saving draft…" : "Save draft & review"}
           </button>
         </div>
@@ -354,7 +368,7 @@ export function RecipientPreview({ recipients }: { recipients: Row[] }) {
           <small>One recipient · No Cc or Bcc</small>
         </div>
         <h3>{recipient.rendered_subject}</h3>
-        <p className="message-body">{recipient.rendered_body}</p>
+        <MessagePreview body={recipient.rendered_body} />
       </article>
     </div>
   ) : (

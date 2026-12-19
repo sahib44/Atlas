@@ -474,6 +474,7 @@ from .pilots import router as pilots_router
 from .directory import router as directory_router
 from .inbox import router as inbox_router
 from .recruitment import merge_recruitment_contacts, router as recruitment_router
+from .approvals import router as approvals_router
 
 app.include_router(accounts_router)
 app.include_router(recovery_router)
@@ -485,6 +486,7 @@ app.include_router(pilots_router)
 app.include_router(directory_router)
 app.include_router(inbox_router)
 app.include_router(recruitment_router)
+app.include_router(approvals_router)
 
 
 @app.get("/api/system")
