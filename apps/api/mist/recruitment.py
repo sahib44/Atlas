@@ -693,9 +693,8 @@ def first_wave_seats(db, competition, exclude_campaign_id=None):
         .where(
             Campaign.first_wave, Campaign.pilot_competition_id == competition.id,
             Campaign.event_year == competition.event_year,
-            # Cancelling the remaining queue cannot retract a delivered invitation.
-            or_(Campaign.status != "cancelled", Recipient.status == "sent"),
-            Recipient.status.in_(["pending", "queued", "sent"]),
+            Campaign.status.not_in(["draft", "pending_approval", "cancelled"]),
+            Recipient.status.in_(["pending", "queued"]),
             PilotNomination.review_status == "approved",
             or_(PilotNomination.reopened_at.is_(None), PilotNomination.reopened_at <= Campaign.created_at),
             tournament_archive(Judge.id, competition.event_year) == "",
@@ -705,6 +704,39 @@ def first_wave_seats(db, competition, exclude_campaign_id=None):
     reserved = {judge_id for judge_id, address in db.execute(invites)
                 if judge_id not in assigned and not contact_suppressed(db, address, judge_id)}
     return confirmed, reserved
+
+
+def first_wave_history(db, competition):
+    """Latest delivered invitation per canonical judge in this competition and season."""
+    original = aliased(Judge)
+    rows = (select(Judge.id, Judge.display_name, Recipient.sent_at, PilotNomination.status,
+                   PilotNomination.review_status, PilotNomination.reopened_at, Campaign.created_at,
+                   Recipient.recipient_email, tournament_archive(Judge.id, competition.event_year))
+        .select_from(Recipient).join(Campaign).join(original, original.id == Recipient.judge_id)
+        .join(Judge, Judge.id == func.coalesce(original.merged_into_id, original.id))
+        .join(PilotNomination, and_(PilotNomination.judge_id == Judge.id,
+                                    PilotNomination.pilot_id == competition.id))
+        .where(Campaign.first_wave, Campaign.pilot_competition_id == competition.id,
+               Campaign.event_year == competition.event_year, Recipient.status == "sent")
+        .order_by(Recipient.sent_at.desc().nulls_last(), Judge.display_name, Judge.id))
+    assigned = dict(db.execute(live_assignments().with_only_columns(
+        OfficialJudgeAssignment.judge_id, OfficialJudgeAssignment.competition_id,
+    ).where(OfficialJudgeAssignment.event_year == competition.event_year)).all())
+    history = {}
+    clock = now()
+    for judge_id, name, sent, response, review, reopened, created, address, archive in db.execute(rows):
+        if judge_id in history:
+            continue
+        status = "confirmed" if assigned.get(judge_id) == competition.id else (
+            response if response in {"accepted", "declined"} else "sent")
+        history[judge_id] = {
+            "judge_id": str(judge_id), "name": name, "status": status,
+            "age_days": max(0, (clock - sent).days) if sent else None,
+            "unanswered": bool(status == "sent" and judge_id not in assigned and not archive
+                               and review == "approved" and (not reopened or reopened <= created)
+                               and not contact_suppressed(db, address, judge_id)),
+        }
+    return list(history.values())
 
 
 def first_wave_eligible(db, competition, nomination, judge):
@@ -806,10 +838,16 @@ def resolve_first_wave(db, competition_name, names, *, exclude_campaign_id=None)
         if bulk or name in candidates:
             candidates.setdefault(name, []).append((nomination, judge))
 
+    history = first_wave_history(db, competition)
+    delivered = {item["judge_id"] for item in history}
+    outstanding = [item for item in history if item["unanswered"]]
+    contacted = [item for item in history if key(item["name"]) in requested
+                 and len(candidates[key(item["name"])]) == 1]
     matched, unresolved = [], []
     excluded = 0
     for name, options in candidates.items():
-        if len(options) == 1 and options[0][1].id not in reserved and first_wave_eligible(db, competition, *options[0]):
+        if (len(options) == 1 and options[0][1].id not in reserved
+                and str(options[0][1].id) not in delivered and first_wave_eligible(db, competition, *options[0])):
             judge = options[0][1]
             matched.append({"id": str(judge.id), "name": judge.display_name})
         elif bulk:
@@ -819,5 +857,7 @@ def resolve_first_wave(db, competition_name, names, *, exclude_campaign_id=None)
     return {"event_year": year, "competition_id": str(competition.id), "competition": competition.name,
             "confirmed_count": confirmed, "reserved_count": len(reserved),
             "available_slots": max(0, REQUIRED_JUDGES - confirmed - len(reserved)),
+            **({"outstanding_invitations": outstanding} if outstanding else {}),
+            **({"contacted_recipients": contacted} if contacted else {}),
             **({"excluded_count": excluded} if bulk else {}),
             "matched": matched, "unresolved": unresolved}

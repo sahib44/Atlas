@@ -98,13 +98,15 @@ def validate_first_wave(db, competition, names, judge_ids, *, exclude_campaign_i
             or {m["id"] for m in wave["matched"]} != set(map(str, judge_ids))):
         fail("stale_first_wave", "The eligible judges changed. Check the names again in Recruitment.", 409)
     if len(wave["matched"]) > wave["available_slots"]:
-        fail("first_wave_capacity", "There aren't enough open judge slots. Review the first wave in Recruitment.", 409)
+        fail("first_wave_capacity",
+             f"Open judge slots: {wave['available_slots']}. Selected recipients: {len(judge_ids)}. "
+             "Review capacity in Recruitment and prepare a smaller first wave.", 409)
 
 
 def validate_saved_first_wave(db, campaign, recipients, *, retry=False):
     lock_contact_writes(db)
     competition = get(db, PilotCompetition, campaign.pilot_competition_id)
-    # On initial queue, the campaign already reserves all of its recipients.
+    # Approval and queue replace this campaign’s own reservations, if still active.
     # A failed recipient reserves nothing, so retries must count their siblings.
     validate_first_wave(db, competition, [r.recipient_name for r in recipients],
                         [r.judge_id for r in recipients], exclude_campaign_id=None if retry else campaign.id)
@@ -314,7 +316,7 @@ def transition(
 ):
     if action == "approve" and not allowed(user, "approve"):
         fail("forbidden", "Only the Competitions Chair can approve campaigns.", 403)
-    if action == "queue":
+    if action in {"approve", "queue"}:
         lock_assignments(db)
     campaign = get(db, Campaign, id, True)
     before = serialize(campaign)
@@ -355,6 +357,9 @@ def transition(
             campaign.status = "pending_approval"
             notify(db, "campaign_approval_requested", "Campaign submitted", campaign.name, f"/campaigns/{id}")
         elif action == "approve":
+            if campaign.first_wave:
+                recipients = db.scalars(select(Recipient).where(Recipient.campaign_id == id)).all()
+                validate_saved_first_wave(db, campaign, recipients)
             campaign.status, campaign.approved_by, campaign.approved_at = (
                 "approved",
                 user.id,

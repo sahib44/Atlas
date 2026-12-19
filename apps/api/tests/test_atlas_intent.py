@@ -214,15 +214,38 @@ def test_conversation_opens_empty_and_preserves_scope(client):
         wave = ok(ask(client, text))
         assert wave["needs_audience"] and wave["matched"] == []
         assert wave["timing"] is None and wave["requested_time"] is None
+    casual = ok(ask(client, "load up emails for short film judges. trynna send first waves for 8am tmrw"))
+    assert casual["competition"] == "Short Film"
+    assert casual["needs_audience"] and not casual["matched"]
+    assert casual["requested_time"] == "8am tmrw"
+    assert casual["timing"] == {"status": "ready", "label": "8:00 a.m. ET"}
+
     def reply(text):
         return ok(client.post("/api/recruitment/ask", json={
             "question": text, "context_competition": "Short Film", "event_year": 2027,
         }))
     assert reply("Fixture One")["matched"] == [{"name": "Fixture One", "id": one["judge_id"]}]
     assert len(reply("the ones approved for Short Film")["matched"]) == 2
-    for text in ("the ones approved for Business Venture", "don't send", "send follow-ups", "send reminders"):
+    for correction in ("Actually, just Fixture One", "Fixture One instead"):
+        corrected = reply(correction)
+        assert corrected["continuation"]
+        assert corrected["matched"] == [{"name": "Fixture One", "id": one["judge_id"]}]
+    for change in ("Switch to Business Venture", "Business Venture instead"):
+        switched = reply(change)
+        assert switched["competition"] == "Business Venture"
+        assert switched["needs_audience"] and switched["matched"] == []
+    switched = reply("the ones approved for Business Venture")
+    assert switched["competition"] == "Business Venture"
+    assert not switched["needs_audience"] and switched["matched"] == []
+    for text in ("prepare first waves for Group Projects judges", "don't send", "send follow-ups", "send reminders"):
         assert reply(text) == {"unsupported": True}
     assert outreach_state() == before
+
+
+def test_literal_name_prefix_is_not_a_correction():
+    from mist.atlas_parser import parse_request
+    for name in ("Just Lee", "Only Noor"):
+        assert parse_request(name, "Short Film").names == [name]
 
 
 def test_time_is_local_and_model_cannot_override_it(client, mock_messages):

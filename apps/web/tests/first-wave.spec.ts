@@ -202,6 +202,16 @@ test("first-wave conversation keeps the preview and checks seats across tabs", a
     await expect(open).toBeDisabled();
     await ask("the ones approved for Short Film");
     await expect(panel).not.toContainText("Who do you want");
+    await ask("load up emails for short film judges. trynna send first waves for 8am tmrw");
+    await expect(panel).toContainText("8:00 a.m. ET");
+    await expect(panel).toContainText("Who do you want");
+    await expect(open).toBeDisabled();
+    await ask("prepare Group Projects first waves");
+    await expect(panel).toContainText("Which competition?");
+    await expect(open).toHaveCount(0);
+    await ask("Short Film");
+    await expect(panel).toContainText("Who do you want");
+    await expect(panel).toContainText("You have been nominated to judge Short Film");
     await ask("Send Short Film reminders");
     await expect(panel).toContainText("No approved template");
     await ask("Send first waves to " + names[0] + " at 9 pm");
@@ -210,6 +220,10 @@ test("first-wave conversation keeps the preview and checks seats across tabs", a
     await expect(choices).toHaveCount(1);
     await expect(panel).toContainText(names[0]);
     await expect(panel).toContainText("tomorrow at 8 a.m. ET");
+    await expect(open).toBeDisabled();
+    await ask("Actually, just " + names[1]);
+    await expect(choices).toHaveCount(1);
+    await expect(choices.first()).toHaveAccessibleName(names[1]);
     await expect(open).toBeDisabled();
     await ask("Load up emails for Business Venture judges");
     await expect(panel).toContainText("Which email type");
@@ -252,25 +266,43 @@ test("first-wave conversation keeps the preview and checks seats across tabs", a
       judge_ids: [people[4].judge_id], first_wave_names:[names[4]], pilot_competition_id: venture.id,
     })).id;
     draft = await reserve();
-    await open.click();
-    await expect(panel).toContainText("No open spots");
-    await expect(open).toBeDisabled();
+    await writeJson(lead, `/campaigns/${draft}/submit`);
     await ask("the ones approved for Business Venture");
-    await expect(panel).toContainText("2 confirmed · 1 reserved");
-    await expect(panel).toContainText(names[2]);
-    await expect(panel).not.toContainText(names[4]);
-    await expect(open).toBeDisabled();
+    await expect(panel).toContainText("1 open · 2 confirmed");
+    await expect(panel).toContainText(names[4]);
     await writeJson(lead, `/campaigns/${draft}/cancel`);
     draft = undefined;
+
+    // Inject only the synthetic delivery history. No worker or delivery is needed.
+    await page.route("**/api/recruitment/ask", async route => {
+      const response = await route.fetch();
+      const wave = await response.json();
+      await route.fulfill({response, json: {...wave, outstanding_invitations: [
+        {name: names[3], judge_id: people[3].judge_id, status: "sent", age_days: 3, unanswered: true},
+      ]}});
+    });
     await ask(names[2]);
+    await expect(panel).toContainText("3 days ago");
+    await expect(panel).toContainText("Continue with this draft?");
+    const writesAfterWarning: string[] = [];
+    page.on("request", r => {
+      if (r.method() === "POST" && !r.url().endsWith("/recruitment/ask")) writesAfterWarning.push(r.url());
+    });
+    await panel.getByLabel("Ask about your workspace").fill("yes");
+    await panel.getByRole("button", {name:"Ask", exact:true}).click();
+    await expect(panel).toContainText("Review the recipients before opening the campaign.");
+    await expect(choices).toHaveCount(1);
+    await expect(choices.first()).toHaveAccessibleName(names[2]);
+    expect(writesAfterWarning).toEqual([]);
     await open.click();
     await expect(page.locator(".recipient-chip")).toHaveCount(1);
     await expect(page.locator(".recipient-chip")).toContainText(names[2]);
-    draft = await reserve();
+    await writeJson(lead, `/recruitment/${people[4].id}/response`, {status:"accepted"});
+    confirmed.push((await writeJson(lead, `/recruitment/${people[4].id}/confirm`)).id);
     const body = page.getByLabel("Email body");
     await body.fill((await body.inputValue()).replace(/{{verify_\w+}}/g, "fixture"));
     await page.getByText("Save draft & review").click();
-    await expect(page.getByText(/enough open judge slots/)).toBeVisible();
+    await expect(page.getByText(/open judge slots/i)).toBeVisible();
     await page.reload();
     await expect(page.getByText(/invitation preview has expired/)).toBeVisible();
     await expect(page.locator(".recipient-chip")).toHaveCount(0);

@@ -29,3 +29,15 @@ Live runs report exact extraction across every field, preview outcomes and media
 - Missing scope stays unset. “Current” never implies eligible or uncontacted. An organizer would still need to verify recipients in Atlas.
 - The benchmark fixes today at March 13, 2027 in America/New_York. Tomorrow crosses into daylight saving time. Missing times stay empty. Without a day, a clock remains undated. A bare 8 resolves to morning. A bare 5 requires AM/PM. Explicit times after 5 p.m. Eastern are rejected. Ambiguous or skipped local times require clarification.
 - The local policy covers the benchmark vocabulary and synthetic candidate labels only. This is a standalone experiment. It does not change the Ask Atlas application or its providers.
+
+## Separate multi-turn comparison
+
+Run `python3 scripts/gemini_benchmark/benchmark.py --turns` offline. Nine fictional dialogues exercise 19 turns, including competition and audience changes, recipient corrections, insufficient seats and late-time confirmation. These fixtures are separate from the original single-turn set. Their scores are not comparable. The casual opening deliberately reuses an old prompt.
+
+The local column uses the production literal parser. Both columns use the same synthetic roster and preview policy in `turns.py`, independent of the database and application UI. The mock column replays labels and measures plumbing only. Final previews compare the entire last view per dialogue, including unresolved questions. Safe clarifications compare every expected question and its full view, including intermediate turns. Exact extraction compares the model's current-turn literal fields only. A malformed turn invalidates the rest of that dialogue. Only fixed user utterances are sent, with earlier user turns as context. Each turn costs one request, and `--limit` counts dialogues.
+
+For a live run on macOS in zsh, first verify billing is disabled for this key's project. From the repository root use
+
+```zsh
+( unset GEMINI_API_KEY; read -rs 'GEMINI_API_KEY?Gemini key: ' && echo && export GEMINI_API_KEY SSL_CERT_FILE=/etc/ssl/cert.pem && python3 scripts/gemini_benchmark/benchmark.py --turns --model gemini-3.1-flash-lite --live --confirm-billing-disabled )
+```

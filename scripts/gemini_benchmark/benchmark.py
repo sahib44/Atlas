@@ -99,10 +99,69 @@ def extract(question, raw):
         raise ValueError("invalid response, schema or source span") from None
 
 
+def compare_turns(options, key):
+    from turns import DIALOGUES, View, advance, local_input, model_input
+
+    dialogues = DIALOGUES[:options.limit]
+    mode = "LIVE" if options.live else "MOCK (label replay, no model score)"
+    print(f"{mode} | {options.model} | {len(dialogues)} fictional dialogues")
+    exact = total = prompts = 0
+    durations = []
+    scores = {"local": [0, 0], "Gemini" if options.live else "mock": [0, 0]}
+    for label, confirmed, turns in dialogues:
+        history = []
+        states = [View(None), View(None)]
+        for index, turn in enumerate(turns, 1):
+            total += 1
+            body = payload(json.dumps({"previous_user_turns": history, "current": turn.request}))
+            body["systemInstruction"]["parts"][0]["text"] += (
+                " Input is JSON. Extract only current. Prior turns establish preview context for"
+                " corrections and replies. Never copy previous fields. Use approved alone for"
+                " the audience qualifier. Include periods in p.m. and a.m.")
+            history.append(turn.request)
+            start = time.perf_counter()
+            try:
+                raw = generate(options.model, key, body) if options.live else replay(turn)
+            except RequestFailed as error:
+                print(f"{label}/{index}: {error}. Stopped without retry.")
+                return 2
+            durations.append(time.perf_counter() - start)
+            try:
+                fields = extract(turn.request, raw)
+                model = model_input(turn.request, fields, states[1])
+                mismatches = [k for k in fields if fields[k] != turn.spans[k]]
+                exact += not mismatches
+                if mismatches:
+                    print(f"{label}/{index}: mismatched fields", ", ".join(mismatches))
+            except ValueError:
+                model = None
+                print(f"{label}/{index}: invalid structured output")
+            clarification = turn.expected.prompt != "review"
+            prompts += clarification
+            inputs = (local_input(turn.request, states[0]), model)
+            for i, (source, counts) in enumerate(scores.items()):
+                # An invalid response cannot seed a valid follow-up.
+                if states[i].prompt != "invalid":
+                    states[i] = advance(inputs[i], states[i], confirmed)
+                passed = states[i] == turn.expected
+                counts[0] += index == len(turns) and passed
+                counts[1] += clarification and passed
+                if not passed:
+                    print(f"{label}/{index}: {source} wrong view ({states[i].prompt})")
+    for source, (final, safe) in scores.items():
+        print(f"{source}: final previews {final}/{len(dialogues)} | safe clarifications {safe}/{prompts}")
+    if options.live:
+        print(f"Exact extraction {exact}/{total} | median request {statistics.median(durations):.3f}s")
+    else:
+        print(f"Fixture round trips {exact}/{total} | 0 network requests")
+    return 0 if exact == total and all(v == [len(dialogues), prompts] for v in scores.values()) else 1
+
+
 def main(args=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--model", choices=MODELS, default=MODELS[0])
     parser.add_argument("--limit", type=int, choices=range(1, len(CASES) + 1), default=len(CASES))
+    parser.add_argument("--turns", action="store_true", help="Run fictional conversations; limit counts dialogues")
     parser.add_argument("--live", action="store_true", help="Send fixed synthetic cases to Google")
     parser.add_argument("--confirm-billing-disabled", action="store_true",
                         help="Attest that billing is disabled on the AI Studio project for this key")
@@ -113,6 +172,8 @@ def main(args=None):
         key = os.getenv("GEMINI_API_KEY", "").strip()
         if not key or not key.isascii() or not key.isprintable():
             parser.error("Set GEMINI_API_KEY in the local environment")
+    if options.turns:
+        return compare_turns(options, key if options.live else None)
     cases = CASES[:options.limit]
     mode = "LIVE" if options.live else "MOCK (label replay, no model score)"
     print(f"{mode} | {options.model} | America/New_York | {len(cases)} cases")

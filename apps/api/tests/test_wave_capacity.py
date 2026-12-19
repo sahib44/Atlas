@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from threading import Barrier
 from uuid import UUID, uuid4
 
@@ -71,11 +72,11 @@ def test_all_choices_visible_but_excess_draft_rejected_atomically(client, film, 
         assert draft["status"] == "draft" and draft["recipient_count"] == slots
         recipients = ok(client.get(f"/api/campaigns/{draft['id']}/preview"))["items"]
         assert {item["judge_id"] for item in recipients} == {row["judge_id"] for row in selected}
-        check_preview(client, film, choices[:-slots], confirmed=confirmed, reserved=slots)
+        check_preview(client, film, choices, confirmed=confirmed)
     assert ok(client.get("/api/outbox"))["total"] == 0
 
 
-def test_reserved_judges_block_overlapping_draft_until_cancelled(client, film):
+def test_overlapping_drafts_do_not_reserve_until_approved(client, film):
     choices = [approved(client, film, index) for index in range(2)]
     first, second = choices
     venture = competition(client, "Business Venture")
@@ -85,12 +86,18 @@ def test_reserved_judges_block_overlapping_draft_until_cancelled(client, film):
     draft = ok(save(client, film, [first], request_id=request_id))
     assert ok(save(client, film, [first], request_id=request_id))["id"] == draft["id"]
     login(client, "competitions")
-    assert save(client, film, choices).status_code == 409
-    check_preview(client, film, [second], reserved=1)
+    other_draft = ok(save(client, film, choices))
+    login(client, "chair")
+    for item in (draft, other_draft):
+        ok(client.post(f"/api/campaigns/{item['id']}/submit"))
+    check_preview(client, film, choices)
     check_preview(client, venture, [other])
+    ok(client.post(f"/api/campaigns/{draft['id']}/approve"))
+    check_preview(client, film, [second], reserved=1)
+    assert client.post(f"/api/campaigns/{other_draft['id']}/approve").status_code == 409
     ok(client.post(f"/api/campaigns/{draft['id']}/cancel"))
     check_preview(client, film, choices)
-    assert ok(save(client, film, choices))["recipient_count"] == 2
+    ok(client.post(f"/api/campaigns/{other_draft['id']}/approve"))
 
 
 def test_confirmation_replaces_reservation_and_ineligible_recipients_release_theirs(client, film):
@@ -110,27 +117,7 @@ def test_confirmation_replaces_reservation_and_ineligible_recipients_release_the
     assert ok(client.get("/api/outbox"))["total"] == 0
 
 
-def test_concurrent_different_drafts_cannot_both_claim_final_seat(client, film):
-    for index in range(2):
-        confirm(client, approved(client, film, index))
-    choices = [approved(client, film, index) for index in (2, 3)]
-    check_preview(client, film, choices, confirmed=2)
-    ready = Barrier(2, timeout=10)
-
-    def create(record):
-        with TestClient(app, headers={"X-MIST-Request": "1"}) as organizer:
-            login(organizer, "competitions")
-            ready.wait()
-            return save(organizer, film, [record]).status_code
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        statuses = list(pool.map(create, choices))
-    assert sorted(statuses) == [200, 409]
-    assert ok(client.get("/api/campaigns"))["total"] == 1
-    check_preview(client, film, [choices[statuses.index(409)]], confirmed=2, reserved=1)
-
-
-def test_cancelling_unsent_remainder_does_not_retract_an_invitation(client, film):
+def test_sent_is_advisory_but_blocks_duplicate_even_after_partial_cancel(client, film, monkeypatch):
     first, second = [approved(client, film, index) for index in range(2)]
     draft = ok(save(client, film, [first, second]))
     # Model a partially delivered campaign without queuing or sending email.
@@ -138,8 +125,33 @@ def test_cancelling_unsent_remainder_does_not_retract_an_invitation(client, film
         recipient = db.scalar(select(Recipient).where(
             Recipient.campaign_id == UUID(draft["id"]), Recipient.judge_id == UUID(first["judge_id"])))
         recipient.status = "sent"
+        sent = datetime.now(timezone.utc)
+        recipient.sent_at = sent
+    monkeypatch.setattr("mist.recruitment.now", lambda: sent + timedelta(days=5, hours=2))
     ok(client.post(f"/api/campaigns/{draft['id']}/cancel"))
-    check_preview(client, film, [second], reserved=1)
+    check_preview(client, film, [second])
+    assert save(client, film, [first]).status_code == 409
+    for index in range(2):
+        confirm(client, approved(client, film, f"confirmed-{index}"))
+    check_preview(client, film, [second], confirmed=2)
+    ok(save(client, film, [second]))
+
+    def history():
+        return ok(client.post("/api/recruitment/first-wave", json={
+            "competition": "Short Film", "names": [first["name"]],
+        }))
+
+    result = history()
+    assert result["matched"] == [] and result["unresolved"] == [first["name"]]
+    assert result["contacted_recipients"] == result["outstanding_invitations"] == [{
+        "name": first["name"], "judge_id": first["judge_id"], "status": "sent",
+        "age_days": 5, "unanswered": True,
+    }]
+    other = ok(ask(client, "Invite all eligible judges for Business Venture"))
+    assert "outstanding_invitations" not in other
+    respond(client, first, "declined")
+    assert "outstanding_invitations" not in history()
+    assert history()["contacted_recipients"][0]["status"] == "declined"
 
 
 def test_queue_rechecks_the_remaining_seats_even_after_approval(client, film):
@@ -166,8 +178,49 @@ def test_retry_must_count_siblings_and_new_reservations(client, film):
         db.get(Recipient, job.related_campaign_recipient_id).status = "failed"
         retry = f"/api/outbox/{job.id}/retry"
     replacement = ok(save(client, film, choices[3:]))
+    ok(client.post(f"/api/campaigns/{replacement['id']}/submit"))
+    ok(client.post(f"/api/campaigns/{replacement['id']}/approve"))
     login(client, "director")
     assert client.post(retry).status_code == 409
     ok(client.post(f"/api/campaigns/{replacement['id']}/cancel"))
     assert ok(client.post(retry))["status"] == "queued"
     check_preview(client, film, choices[3:], reserved=3)
+
+
+def test_parallel_approvals_recheck_final_seat(client, film):
+    choices = [approved(client, film, index) for index in range(4)]
+    paths = []
+    for choice in choices[:2]:
+        draft = ok(save(client, film, [choice]))
+        paths.append(f"/api/campaigns/{draft['id']}")
+        ok(client.post(paths[-1] + "/submit"))
+    for choice in choices[2:]:
+        confirm(client, choice)
+    ready = Barrier(2, timeout=10)
+
+    def approve(path):
+        with TestClient(app, headers={"X-MIST-Request": "1"}) as chair:
+            login(chair, "chair")
+            ready.wait()
+            return chair.post(path + "/approve")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(approve, paths))
+    statuses = [response.status_code for response in responses]
+    assert sorted(statuses) == [200, 409]
+    loser = statuses.index(409)
+    assert "first_wave_capacity" in responses[loser].text
+    assert ok(client.get(paths[loser]))["status"] == "pending_approval"
+    check_preview(client, film, [choices[loser]], confirmed=2, reserved=1)
+    assert ok(client.get("/api/outbox"))["total"] == 0
+
+
+def test_approval_rechecks_roster_without_truncating(client, film):
+    choices = [approved(client, film, index) for index in range(2)]
+    draft = ok(save(client, film, choices))
+    path = f"/api/campaigns/{draft['id']}"
+    ok(client.post(path + "/submit"))
+    respond(client, choices[0], "declined")
+    assert client.post(path + "/approve").status_code == 409
+    saved = ok(client.get(path))
+    assert saved["status"] == "pending_approval" and saved["recipient_count"] == 2

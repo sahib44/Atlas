@@ -10,6 +10,13 @@ from cases import CASES, spans
 from preview import preview, resolve_time
 
 
+class NameResolution(unittest.TestCase):
+    def test_unknown_is_not_ambiguous(self):
+        from turns import advance, View, FILM
+        for name, expected in (("Sam Lee", "ambiguous"), ("Missing Person", "missing")):
+            self.assertEqual(advance((FILM, [name], None), View(FILM), 0), View(FILM, expected))
+
+
 def envelope(data, reason="STOP"):
     return json.dumps({"candidates": [{"finishReason": reason,
                                       "content": {"parts": [{"text": json.dumps(data)}]}}]})
@@ -23,6 +30,41 @@ class BenchmarkTests(unittest.TestCase):
         self.enterContext(contextlib.redirect_stdout(self.log))
         self.enterContext(contextlib.redirect_stderr(self.log))
         self.live = ["--live", "--confirm-billing-disabled", "--limit", "1"]
+
+    def test_dialogues_offline(self):
+        self.assertEqual(bench.main(["--turns"]), 0)
+        self.network.assert_not_called()
+        self.getenv.assert_not_called()
+        for name in ("local", "mock"):
+            self.assertIn(f"{name}: final previews 9/9 | safe clarifications 11/11", self.log.getvalue())
+        self.assertIn("Fixture round trips 19/19", self.log.getvalue())
+
+    def test_dialogues_stop_at_quota(self):
+        connection = self.network.return_value
+        connection.getresponse.return_value.status = 429
+        self.assertEqual(bench.main(self.live + ["--turns"]), 2)
+        connection.request.assert_called_once()
+        self.assertIn("HTTP 429", self.log.getvalue())
+        self.assertNotIn(self.getenv.return_value, self.log.getvalue())
+
+    def test_dialogues_invalid_turn_cannot_recover_from_labels(self):
+        from turns import DIALOGUES
+        first, second = DIALOGUES[0][2]
+        connection = self.network.return_value
+        response = connection.getresponse.return_value
+        response.status = 200
+        response.read.side_effect = [envelope({}), bench.replay(second)]
+        self.assertEqual(bench.main(self.live + ["--turns"]), 1)
+        self.assertIn("Gemini: final previews 0/1 | safe clarifications 0/1", self.log.getvalue())
+        self.assertIn("Exact extraction 1/2", self.log.getvalue())
+        body = json.loads(connection.request.call_args.kwargs["body"])
+        self.assertEqual(json.loads(body["contents"][0]["parts"][0]["text"]),
+                         {"previous_user_turns": [first.request], "current": second.request})
+
+    def test_dialogues_reject_omitted_late_clock(self):
+        from turns import DIALOGUES, View, model_input
+        late = DIALOGUES[-1][2][0]
+        self.assertIsNone(model_input(late.request, dict(late.spans, timing=None), View(None)))
 
     def test_default_is_offline(self):
         self.assertEqual(bench.main([]), 0)

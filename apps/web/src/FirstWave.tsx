@@ -60,10 +60,19 @@ export function isInvitationQuestion(input: string) {
 type Timing = { status: "ready"; label: string } | { status: "late"; proposal: string } |
   { status: "ambiguous" | "unclear" };
 type TimeNote = { requested_time: string | null; timing: Timing | null };
+type Contact = {judge_id: string; name: string; status: string; unanswered: boolean; age_days: number | null};
+
+function sentAge(days: number | null) {
+  if (days === null) return "sent date unknown";
+  return days === 0 ? "sent less than a day ago" : `sent ${days} day${days === 1 ? "" : "s"} ago`;
+}
+
 export type Wave = TimeNote & {
   event_year: number; competition_id: string; competition: string;
   matched: {id: string; name: string}[]; unresolved: string[];
   excluded_count: number; confirmed_count: number; reserved_count: number; available_slots: number;
+  outstanding_invitations?: Contact[];
+  contacted_recipients?: Contact[];
   needs_audience: boolean; continuation: boolean;
 };
 
@@ -137,6 +146,13 @@ function AtlasPanel({year, user, close}: {year: number | null; user: User; close
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), []);
   const timing = result?.timing;
+  const contacted = result?.contacted_recipients ?? [];
+  const waiting = (result?.outstanding_invitations ?? []).filter(
+    person => !contacted.some(other => other.judge_id === person.judge_id)
+  );
+  const unresolved = result?.unresolved.filter(name => !contacted.some(
+    person => person.name.toLowerCase() === name.toLowerCase()
+  )) ?? [];
   const chosen = result?.matched.filter(person => selected.includes(person.id)) ?? [];
   const canOpen = result && chosen.length > 0 && chosen.length <= result.available_slots &&
     (!timing || timing.status === "ready") && !busy && !error;
@@ -188,8 +204,10 @@ function AtlasPanel({year, user, close}: {year: number | null; user: User; close
     setAnswer(undefined);
     setError(undefined);
     setInput("");
-    if (timing?.status === "late" && /^(yes|confirm|use it|yes please)[.!]?$/i.test(message)) {
-      acceptProposal();
+    if (result && /^(yes|confirm|use it|yes please)[.!]?$/i.test(message)) {
+      if (timing?.status === "late") acceptProposal();
+      else if (chosen.length) setAnswer({text: "Review the recipients before opening the campaign."});
+      else setAnswer({text: "Choose eligible recipients to continue."});
       return;
     }
     const request = new AbortController();
@@ -206,7 +224,9 @@ function AtlasPanel({year, user, close}: {year: number | null; user: User; close
       if (!invitations) throw new Error("Invitations require campaign access and the active 2027 tournament.");
       let turn = message;
       if (missing?.field === "competition" && /^(short film|business venture)$/i.test(message)) {
-        turn = missing.original.replace(/\bfirst[- ]waves?\b/i, match => message + " " + match);
+        turn = /\bgroup projects\b/i.test(missing.original)
+          ? missing.original.replace(/\bgroup projects\b/i, message)
+          : missing.original.replace(/\bfirst[- ]waves?\b/i, match => message + " " + match);
       } else if (missing?.field === "type" && /^first[- ]waves?$/i.test(message)) {
         turn = missing.original.replace(/\bemails?\b/i, "first waves");
       }
@@ -239,8 +259,8 @@ function AtlasPanel({year, user, close}: {year: number | null; user: User; close
         return;
       }
       if (wave.event_year !== year || !invitation(wave.competition, year)) throw new Error("Select the active tournament with an available template.");
-      const preserve = result && result.competition_id === wave.competition_id && !wave.timing &&
-        (wave.continuation || !wave.needs_audience);
+      const preserve = result && !wave.timing &&
+        (wave.continuation || (result.competition_id === wave.competition_id && !wave.needs_audience));
       setResult({...wave, ...timeNote(preserve ? result : wave)});
       setSelected(initialSelection(wave));
     } catch (reason) {
@@ -267,9 +287,20 @@ function AtlasPanel({year, user, close}: {year: number | null; user: User; close
           <ErrorBox error={error} />
           {answer && <p>{answer.text}
             {answer.link && <Link to={answer.link} onClick={close}>{answer.label}</Link>}</p>}
+          {!!waiting.length && <div>
+            <strong>Waiting for a reply</strong>
+            {waiting.map(person => <p key={person.judge_id}>{person.name} · {sentAge(person.age_days)}</p>)}
+            {!answer && chosen.length > 0 && (!timing || timing.status === "ready") &&
+              <p>Continue with this draft?</p>}
+          </div>}
+          {!!contacted.length && <div>
+            {contacted.map(person => <p key={person.judge_id}>{person.name} · First wave {sentAge(person.age_days)}
+              {person.unanswered ? " · Waiting for a reply" : person.status !== "sent" && ` · ${person.status}`}</p>)}
+            <p>No follow-up template is available.</p>
+          </div>}
           {result?.needs_audience && <p>Who do you want to send it to?</p>}
           {result && !result.needs_audience && <p>{result.matched.length === 1 ? "I found one eligible judge." : `I found ${result.matched.length} eligible judges.`}
-            {!!result.unresolved.length && " I left out names without a unique eligible match."}</p>}
+            {!!unresolved.length && " I left out names without a unique eligible match."}</p>}
           {result && result.available_slots === 0 && <p>No open spots. You can still review the template.</p>}
           {result && result.available_slots > 0 && result.matched.length > result.available_slots &&
             <p>Choose up to {result.available_slots} from the list.</p>}
@@ -307,7 +338,7 @@ function AtlasPanel({year, user, close}: {year: number | null; user: User; close
           {result.excluded_count > 0 && !result.unresolved.length &&
             <p>Excluded {result.excluded_count} nominations without a unique eligible match. Check Recruitment for details.</p>}
           {result.requested_time && (!timing || timing.status === "ready") && <p>Requested timing · {result.requested_time}. Nothing has been scheduled.</p>}
-          {result.unresolved.map(name => <div className="atlas-person atlas-excluded" key={name}>
+          {unresolved.map(name => <div className="atlas-person atlas-excluded" key={name}>
             <strong>{name}</strong><span>Excluded · needs review</span>
           </div>)}
         </div>
