@@ -1,11 +1,11 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { Bot } from "lucide-react";
+import { Bot, X } from "lucide-react";
 import { useTournament } from "./CompetitionCoverage";
 import { askWorkspace } from "./atlasQuestions";
 import "./atlas-helper.css";
 import { api, can, requestId, type User } from "./api";
-import { Modal, Field, ErrorBox } from "./ui";
+import { Field, ErrorBox } from "./ui";
 
 const footer = "MIST NJ Competitions\nmistnj.competitions@getmistified.com | www.mistnewjersey.com";
 
@@ -138,23 +138,28 @@ function timeNote(note: TimeNote): TimeNote {
 export function AtlasLauncher({user}: {user: User}) {
   const launcher = useRef<HTMLButtonElement>(null);
   const [asking, setAsking] = useState(false);
+  const [chat, setChat] = useState(0);
   // Resolve the initial scope before opening. A real tournament change still resets the panel.
   const {year, isPending} = useTournament();
   return <>
     <button ref={launcher} type="button" className="primary atlas-launcher" aria-label="Ask Atlas"
       disabled={isPending} aria-busy={isPending} title={isPending ? "Loading tournament…" : "Ask Atlas"}
-      aria-haspopup="dialog" aria-expanded={asking} onClick={() => setAsking(true)}>
+      aria-haspopup="dialog" aria-expanded={asking} onClick={() => setAsking(open => !open)}>
       <Bot aria-hidden="true" size={25} />
     </button>
-    {asking && <AtlasPanel key={year} user={user} year={year} close={() => {
-      setAsking(false);
-      requestAnimationFrame(() => launcher.current?.focus());
-    }} />}
+    {/* The authenticated SessionScope remounts on identity or permission changes. */}
+    <AtlasPanel key={`${year}:${chat}`} user={user} year={year} open={asking}
+      newChat={() => setChat(n => n + 1)} close={() => {
+        setAsking(false);
+        requestAnimationFrame(() => launcher.current?.focus());
+      }} />
   </>;
 }
 
-function AtlasPanel({year, user, close}: {year: number | null; user: User; close: () => void}) {
-  const {pathname} = useLocation();
+function AtlasPanel({year, user, open, close, newChat}: {
+  year: number | null; user: User; open: boolean; close: () => void; newChat: () => void;
+}) {
+  const {pathname, key: routeKey} = useLocation();
   const navigate = useNavigate();
   const [answer, setAnswer] = useState<Awaited<ReturnType<typeof askWorkspace>>>();
   const [input, setInput] = useState("");
@@ -164,6 +169,14 @@ function AtlasPanel({year, user, close}: {year: number | null; user: User; close
   const template = result && invitation(result.competition, result.event_year);
   const textbox = useRef<HTMLTextAreaElement>(null);
   const [question, setQuestion] = useState("");
+  const [history, setHistory] = useState<{question: string; reply: string}[]>([]);
+  const previous = useRef<HTMLOListElement>(null);
+  useEffect(() => {
+    if (open) textbox.current?.focus({preventScroll: true});
+  }, [open]);
+  useEffect(() => {
+    if (previous.current) previous.current.scrollTop = previous.current.scrollHeight;
+  }, [history, open]);
   const invitations = can(user, "judges") && can(user, "campaigns") && year === 2027;
 
   function suggest(value: string) {
@@ -177,7 +190,11 @@ function AtlasPanel({year, user, close}: {year: number | null; user: User; close
   const [selected, setSelected] = useState<string[]>([]);
   const [missing, setMissing] = useState<{field: "competition" | "type"; original: string}>();
   const pending = useRef<AbortController | null>(null);
+  const handoff = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), []);
+  // Chat can finish in the background. A composer handoff belongs only to the
+  // page where the organizer requested it and checked for unsaved changes.
+  useLayoutEffect(() => () => handoff.current?.abort(), [open, routeKey]);
   const timing = result?.timing;
   const contacted = result?.contacted_recipients ?? [];
   const waiting = (result?.outstanding_invitations ?? []).filter(
@@ -201,6 +218,7 @@ function AtlasPanel({year, user, close}: {year: number | null; user: User; close
     if (/^\/campaigns\/new\/?$/.test(pathname) &&
         !window.confirm("Replace the current campaign? Unsaved changes will be lost.")) return;
     const request = new AbortController();
+    handoff.current = request;
     pending.current = request;
     setBusy(true);
     try {
@@ -225,6 +243,7 @@ function AtlasPanel({year, user, close}: {year: number | null; user: User; close
     } catch (reason) {
       if (!request.signal.aborted) setError(reason);
     } finally {
+      handoff.current = null;
       pending.current = null;
       setBusy(false);
     }
@@ -233,6 +252,14 @@ function AtlasPanel({year, user, close}: {year: number | null; user: User; close
   async function ask() {
     const message = input.trim();
     if (busy || pending.current || !message) return;
+    if (question) {
+      const audience = result?.needs_audience ? "Awaiting recipients" :
+        chosen.length ? chosen.map(person => person.name).join(", ") : "No recipients selected";
+      const time = timing?.status === "late" ? `Proposed ${timing.proposal}` : result?.requested_time;
+      const summary = result && [result.competition, audience, time].filter(Boolean).join(" · ");
+      const reply = error ? "Couldn’t complete this request." : answer?.text || summary || "Needs clarification";
+      setHistory(turns => [...turns.slice(-29), {question, reply}]);
+    }
     setQuestion(message);
     setAnswer(undefined);
     setError(undefined);
@@ -302,11 +329,22 @@ function AtlasPanel({year, user, close}: {year: number | null; user: User; close
     } finally {
       pending.current = null;
       setBusy(false);
-      textbox.current?.focus();
+      if (textbox.current?.closest("dialog")?.contains(document.activeElement)) textbox.current.focus();
     }
   }
-  return <Modal className={result ? "atlas-helper atlas-review" : "atlas-helper"} onClose={close}
-    title={<><span className="atlas-caption" aria-hidden="true">MIST workspace{year && ` · ${year}`}</span>Ask Atlas</>}>
+  if (!open) return null;
+  return <dialog open aria-label="Ask Atlas" className={result ? "atlas-helper atlas-review" : "atlas-helper"}
+    onKeyDown={event => {
+      if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+        event.stopPropagation();
+        close();
+      }
+    }}>
+    <header>
+      <h2><span className="atlas-caption" aria-hidden="true">MIST workspace{year && ` · ${year}`}</span>Ask Atlas</h2>
+      <button type="button" className="atlas-new" onClick={newChat}>New chat</button>
+      <button type="button" aria-label="Close dialog" onClick={close}><X size={18} /></button>
+    </header>
     <div className="atlas-columns">
       <section className="atlas-conversation" aria-label="Conversation">
         {!question && <div className="atlas-prompts">
@@ -314,6 +352,12 @@ function AtlasPanel({year, user, close}: {year: number | null; user: User; close
           <button type="button" onClick={() => suggest("Judge coverage for Short Film?")}>Check Short Film judge coverage ↗</button>
           {invitations && <button type="button" onClick={() => suggest("First-wave emails to [names] for Short Film")}>Prepare Short Film first-wave invites ↗</button>}
         </div>}
+        {!!history.length && <ol ref={previous} className="atlas-history" aria-label="Earlier messages" tabIndex={0}>
+          {history.map((turn, index) => <li key={index}>
+            <p className="atlas-question">{turn.question}</p>
+            <p>{turn.reply}</p>
+          </li>)}
+        </ol>}
         <div aria-live="polite">
           {question && <p className="atlas-question">{question}</p>}
           {busy && <p>Checking…</p>}
@@ -387,5 +431,5 @@ function AtlasPanel({year, user, close}: {year: number | null; user: User; close
         </div>
       </section>}
     </div>
-  </Modal>;
+  </dialog>;
 }

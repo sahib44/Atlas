@@ -346,3 +346,42 @@ def test_disposable_demo_mock_and_fallback(client, monkeypatch):
     monkeypatch.setattr(demo, "live", lambda body: [{"text": "made-up tool result"}])
     assert demo.plan(intent, "live") is None
     assert outreach_state() == before
+
+
+def test_schedule_question_only_updates_local_timing_in_context(client, monkeypatch, mock_messages):
+    from mist import atlas_gemini_demo as demo
+
+    login(client, "chair")
+    requests, _ = mock_messages
+    monkeypatch.setattr(demo, "mode", lambda db: "mock")
+
+    def unexpected_plan(*args):
+        raise AssertionError("Timing must bypass the planner")
+
+    monkeypatch.setattr(demo, "plan", unexpected_plan)
+    before = outreach_state()
+
+    def reply(question):
+        return ok(client.post("/api/recruitment/ask", json={
+            "question": question, "context_competition": "Short Film", "event_year": 2027,
+        }))
+
+    for question, status in [
+        ("Can we schedule that for 9 PM?", "late"),
+        ("Could you schedule it tomorrow at 8 a.m. ET?", "ready"),
+        ("Schedule this at 17:01", "late"),
+        ("Please schedule that for 4", "ambiguous"),
+        ("Can we schedule that for tomorrow?", "unclear"),
+    ]:
+        result = reply(question)
+        assert set(result) == {"timing_only", "timing", "requested_time"}
+        assert result["timing_only"] and result["timing"]["status"] == status
+        if status == "late":
+            assert "tomorrow at 8 a.m. ET" in result["timing"]["proposal"]
+        assert ok(ask(client, question)) == {"unsupported": True}
+
+    for question in ("Can we schedule that for 25:99?", "Schedule Sam Sample for 9pm",
+                     "Schedule that for 9pm and send now", "Do not schedule that for 9pm"):
+        assert reply(question) == {"unsupported": True}
+    assert not requests
+    assert outreach_state() == before

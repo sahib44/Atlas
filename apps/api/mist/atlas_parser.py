@@ -71,6 +71,15 @@ def parse_request(question: str, context=None) -> Invitation | None:
         text = re.sub(r" instead$", "", text, flags=re.I)
     if re.search(r"\b(?:don['’]t|do not|never|except|excluding|instead|but|or|20\d\d)\b", text, re.I):
         return None
+    # A scheduling question can only revise the timing note on an existing preview.
+    # Match the entire request so recipients and additional actions cannot be dropped.
+    if re.search(r"\bschedule\b", text, re.I):
+        followup = re.fullmatch(
+            r"(?:(?:can|could) (?:we|you) |please |let['’]s )?schedule (?:it|that|this) (?:for )?(.+)",
+            text, re.I,
+        )
+        timing = TIME.fullmatch(followup[1]) if context and followup else None
+        return Invitation(context, [], timing[1], "timing", True) if timing else None
     # A time may precede the final competition as well as follow it.
     suffix = re.search(rf" for {TARGET.pattern}$", text, re.I)
     timed_text = text[:suffix.start()] if suffix else text
@@ -130,7 +139,7 @@ def parse_request(question: str, context=None) -> Invitation | None:
             if not text.lower().endswith(" for " + competition.lower()):
                 return None
             audience = audience[:-(len(competition) + 5)]
-        if re.search(r"\b(?:first|send|email|wave|for|approve|schedule|cancel|load|category|replace|remove|add|not|swap)\b", audience, re.I):
+        if re.search(r"\b(?:first|send|email|wave|for|approve|cancel|load|category|replace|remove|add|not|swap)\b", audience, re.I):
             return None
         return recipients(competition, audience, when, "reply", True)
     remainder = text[len(action) + 1:]

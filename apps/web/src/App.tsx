@@ -665,7 +665,7 @@ export default function App() {
               />
             </Routes>
           </main>
-          {can(user, "judges") && <AtlasLauncher key={scope + pathname} user={user} />}
+          {can(user, "judges") && <AtlasLauncher user={user} />}
           <footer className="footer">
             MIST Atlas <span>Local prototype · Sandbox email</span>
           </footer>

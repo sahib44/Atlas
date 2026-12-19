@@ -100,3 +100,19 @@ dialog.atlas-review { width: min(846px, 100vw - 2 * var(--atlas-right)); }
 .atlas-options .atlas-person { flex-direction: row; justify-content: flex-start; cursor: pointer; }
 .atlas-options input[type="checkbox"] { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--primary); }
 .atlas-options label:has(input:checked) { color: var(--accent); }
+
+dialog.atlas-helper { z-index: 9; }
+dialog.atlas-helper > header { position: sticky; top: 0; background: var(--surface); z-index: 1; gap: 8px; }
+.atlas-helper .atlas-new { margin-left: auto; font-size: 13px; }
+.atlas-history {
+  max-height: min(145px, 19dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0 6px 0 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--muted);
+}
+.atlas-history .atlas-question { margin-bottom: 4px; color: var(--text); }
