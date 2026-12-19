@@ -1,10 +1,10 @@
-import { useRef, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Bot } from "lucide-react";
 import { useTournament } from "./CompetitionCoverage";
 import { askWorkspace } from "./atlasQuestions";
 import "./atlas-helper.css";
-import { api, can, type User } from "./api";
+import { api, can, requestId, type User } from "./api";
 import { Modal, Field, ErrorBox } from "./ui";
 
 const footer = "MIST NJ Competitions\nmistnj.competitions@getmistified.com | www.mistnewjersey.com";
@@ -53,15 +53,45 @@ export function MessagePreview({ body }: { body: string }) {
 
 // Route invitation questions only. The server decides scope and resolves every recipient.
 export function isInvitationQuestion(input: string) {
-  return /\b(?:first[- ]wave|invite[s]?|invitations?|email|contact|outreach|reach out|in touch)\b/i.test(input)
+  return /\b(?:first[- ]waves?|follow[- ]?ups?|reminders?|invite[s]?|invitations?|emails?|contact|outreach|reach out|in touch)\b/i.test(input)
     && !/\brule\s*book\b/i.test(input);
 }
 
-export type Wave = {
+type Timing = { status: "ready"; label: string } | { status: "late"; proposal: string } |
+  { status: "ambiguous" | "unclear" };
+type TimeNote = { requested_time: string | null; timing: Timing | null };
+export type Wave = TimeNote & {
   event_year: number; competition_id: string; competition: string;
   matched: {id: string; name: string}[]; unresolved: string[];
-  requested_time: string | null; excluded_count: number;
+  excluded_count: number; confirmed_count: number; reserved_count: number; available_slots: number;
+  needs_audience: boolean; continuation: boolean;
 };
+
+// A history entry carries only an opaque key. Scope changes and page reloads drop the names.
+type Transfer = { key: string; owner: string; wave: Wave };
+const TransferContext = createContext<{current: Transfer | null} | null>(null);
+export function WaveTransfer({children}: {children: ReactNode}) {
+  const transfer = useRef<Transfer | null>(null);
+  return <TransferContext.Provider value={transfer}>{children}</TransferContext.Provider>;
+}
+
+export function useTransferredWave(owner: string | undefined, competition: string | null, year: number) {
+  const entry = useContext(TransferContext)?.current;
+  const {state} = useLocation();
+  if (entry && entry.key === state?.waveKey && entry.owner === owner &&
+      entry.wave.competition_id === competition && entry.wave.event_year === year) return entry.wave;
+}
+
+export function initialSelection(wave: Pick<Wave, "matched" | "available_slots">) {
+  return wave.matched.length <= wave.available_slots ? wave.matched.map(item => item.id) : [];
+}
+
+function timeNote(note: TimeNote): TimeNote {
+  const {timing, requested_time} = note;
+  if (timing?.status !== "ready" || !requested_time) return {timing, requested_time};
+  const label = /\bET\b/i.test(requested_time) ? requested_time : `${requested_time} (${timing.label})`;
+  return {timing, requested_time: label};
+}
 
 export function AtlasLauncher({user}: {user: User}) {
   const launcher = useRef<HTMLButtonElement>(null);
@@ -101,32 +131,127 @@ function AtlasPanel({year, user, close}: {year: number | null; user: User; close
     if (start !== -1) textbox.current?.setSelectionRange(start, start + 7);
   }
 
+  const transfer = useContext(TransferContext);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [missing, setMissing] = useState<{field: "competition" | "type"; original: string}>();
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), []);
+  const timing = result?.timing;
+  const chosen = result?.matched.filter(person => selected.includes(person.id)) ?? [];
+  const canOpen = result && chosen.length > 0 && chosen.length <= result.available_slots &&
+    (!timing || timing.status === "ready") && !busy && !error;
+
+  function acceptProposal() {
+    if (!result || timing?.status !== "late") return;
+    setResult({...result, timing: null, requested_time: timing.proposal});
+    setError(undefined);
+  }
+
+  async function openCampaign() {
+    if (!result || !canOpen || !transfer || pending.current) return;
+    if (/^\/campaigns\/new\/?$/.test(pathname) &&
+        !window.confirm("Replace the current campaign? Unsaved changes will be lost.")) return;
+    const request = new AbortController();
+    pending.current = request;
+    setBusy(true);
+    try {
+      const fresh = await api<Wave>("/recruitment/first-wave", "POST", {
+        competition: result.competition, competition_id: result.competition_id,
+        owner_id: user.id, event_year: year, names: chosen.map(person => person.name),
+      }, request.signal);
+      if (request.signal.aborted) return;
+      if (fresh.competition_id !== result.competition_id || fresh.event_year !== year ||
+          fresh.unresolved.length || fresh.matched.length !== chosen.length ||
+          fresh.matched.some(m => !selected.includes(m.id)) || fresh.available_slots < chosen.length) {
+        setSelected([]);
+        setResult({...result, available_slots: fresh.available_slots, reserved_count: fresh.reserved_count,
+          confirmed_count: fresh.confirmed_count});
+        throw new Error("Eligibility or open slots changed. Ask again to refresh the list.");
+      }
+      const key = requestId();
+      transfer.current = {key, owner: user.id, wave: {...result, matched: chosen}};
+      close();
+      navigate(`/campaigns/new?competition_id=${result.competition_id}&event_year=${year}`,
+        {state: {waveKey: key}});
+    } catch (reason) {
+      if (!request.signal.aborted) setError(reason);
+    } finally {
+      pending.current = null;
+      setBusy(false);
+    }
+  }
+
   async function ask() {
     const message = input.trim();
-    if (busy || !message) return;
+    if (busy || pending.current || !message) return;
     setQuestion(message);
     setAnswer(undefined);
     setError(undefined);
-    setResult(undefined);
-    setBusy(true);
     setInput("");
+    if (timing?.status === "late" && /^(yes|confirm|use it|yes please)[.!]?$/i.test(message)) {
+      acceptProposal();
+      return;
+    }
+    const request = new AbortController();
+    pending.current = request;
+    setBusy(true);
     try {
       if (message.includes("[names]")) throw new Error("Replace [names] with the judges’ full names.");
-      if (!isInvitationQuestion(message)) return setAnswer(await askWorkspace(message, user, year));
+      const workspace = /\b(coverage|slots|approvals?|submissions?|review|rule\s*book)\b/i.test(message);
+      if (!isInvitationQuestion(message) && (workspace || (!result && !missing))) {
+        setResult(undefined);
+        setMissing(undefined);
+        return setAnswer(await askWorkspace(message, user, year));
+      }
       if (!invitations) throw new Error("Invitations require campaign access and the active 2027 tournament.");
-      const wave = await api<Wave | {unsupported: true}>("/recruitment/ask", "POST", {question: message, event_year: year});
-      if ("unsupported" in wave) return setAnswer({text: "Try “Invite Amal West for Short Film” or “Invite all eligible judges for Business Venture”. I can prepare a review only."});
+      let turn = message;
+      if (missing?.field === "competition" && /^(short film|business venture)$/i.test(message)) {
+        turn = missing.original.replace(/\bfirst[- ]waves?\b/i, match => message + " " + match);
+      } else if (missing?.field === "type" && /^first[- ]waves?$/i.test(message)) {
+        turn = missing.original.replace(/\bemails?\b/i, "first waves");
+      }
+      if (timing?.status === "ambiguous" && /^[ap]\.?m\.?$/i.test(message) && result?.requested_time) {
+        turn = result.requested_time.replace(/\d{1,2}(:\d{2})?/, value => value + message);
+      }
+      type Reply = Wave | {unsupported: true} | (TimeNote & {timing_only: true});
+      const wave = await api<Reply>("/recruitment/ask", "POST", {
+        question: turn, event_year: year, owner_id: user.id, context_competition: result?.competition,
+      }, request.signal);
+      setMissing(undefined);
+      if ("unsupported" in wave) {
+        setResult(undefined);
+        const known = message.match(/\b(short film|business venture)\b/ig) ?? [];
+        if (/\b(follow[- ]?ups?|reminders?)\b/i.test(message)) {
+          return setAnswer({text: "No approved template is available for that email type."});
+        }
+        if (!known.length && /\bfirst[- ]waves?\b/i.test(message)) {
+          setMissing({field: "competition", original: message});
+          return setAnswer({text: "Which competition? First-wave templates are available for Short Film and Business Venture."});
+        }
+        if (known.length === 1 && /\bemails?\b/i.test(message) && !/first[- ]wave/i.test(message)) {
+          setMissing({field: "type", original: message});
+          return setAnswer({text: "Which email type? I can preview first waves."});
+        }
+        return setAnswer({text: "I couldn’t match that request. Try “Send Short Film first waves”."});
+      }
+      if ("timing_only" in wave) {
+        if (result) setResult({...result, ...timeNote(wave)});
+        return;
+      }
       if (wave.event_year !== year || !invitation(wave.competition, year)) throw new Error("Select the active tournament with an available template.");
-      setResult(wave);
+      const preserve = result && result.competition_id === wave.competition_id && !wave.timing &&
+        (wave.continuation || !wave.needs_audience);
+      setResult({...wave, ...timeNote(preserve ? result : wave)});
+      setSelected(initialSelection(wave));
     } catch (reason) {
       setError(reason);
       setInput(message);
     } finally {
+      pending.current = null;
       setBusy(false);
       textbox.current?.focus();
     }
   }
-
   return <Modal className={result ? "atlas-helper atlas-review" : "atlas-helper"} onClose={close}
     title={<><span className="atlas-caption" aria-hidden="true">MIST workspace{year && ` · ${year}`}</span>Ask Atlas</>}>
     <div className="atlas-columns">
@@ -142,8 +267,18 @@ function AtlasPanel({year, user, close}: {year: number | null; user: User; close
           <ErrorBox error={error} />
           {answer && <p>{answer.text}
             {answer.link && <Link to={answer.link} onClick={close}>{answer.label}</Link>}</p>}
-          {result && <p>{result.matched.length === 1 ? "I found one eligible judge." : `I found ${result.matched.length} eligible judges.`}
+          {result?.needs_audience && <p>Who do you want to send it to?</p>}
+          {result && !result.needs_audience && <p>{result.matched.length === 1 ? "I found one eligible judge." : `I found ${result.matched.length} eligible judges.`}
             {!!result.unresolved.length && " I left out names without a unique eligible match."}</p>}
+          {result && result.available_slots === 0 && <p>No open spots. You can still review the template.</p>}
+          {result && result.available_slots > 0 && result.matched.length > result.available_slots &&
+            <p>Choose up to {result.available_slots} from the list.</p>}
+          {timing?.status === "ambiguous" && <p>Did you mean AM or PM?</p>}
+          {timing?.status === "unclear" && <p>What time do you mean? Use Eastern time.</p>}
+          {timing?.status === "late" && <>
+            <p>That’s past the 5 p.m. ET cutoff. Use {timing.proposal} instead? Nothing has been scheduled.</p>
+            <button type="button" disabled={busy} onClick={acceptProposal}>Use tomorrow at 8 a.m. ET</button>
+          </>}
         </div>
         <form onSubmit={event => { event.preventDefault(); void ask(); }}>
           <Field label="Ask about your workspace"><textarea ref={textbox} required rows={3} maxLength={2000} readOnly={busy}
@@ -159,13 +294,19 @@ function AtlasPanel({year, user, close}: {year: number | null; user: User; close
         <span className="atlas-caption">Email outreach / {result.competition}</span>
         <h3>Review first-wave invite</h3>
         <div className="atlas-block">
-          <span className="atlas-caption">Recipients · {result.matched.length} of {result.matched.length + result.excluded_count}</span>
-          {result.matched.map(person => <div className="atlas-person" key={person.id}>
-            <strong>{person.name}</strong><span>Included</span>
-          </div>)}
+          <p>{result.available_slots} open · {result.confirmed_count} confirmed · {result.reserved_count} reserved</p>
+          <span className="atlas-caption">Recipients · {chosen.length} selected</span>
+          <div className="atlas-options">
+            {result.matched.map(person => <label className="atlas-person" key={person.id}>
+              <input type="checkbox" checked={selected.includes(person.id)}
+                disabled={busy || (!selected.includes(person.id) && chosen.length >= result.available_slots)}
+                onChange={e => setSelected(e.target.checked ? [...selected, person.id] : selected.filter(id => id !== person.id))} />
+              <strong>{person.name}</strong>
+            </label>)}
+          </div>
           {result.excluded_count > 0 && !result.unresolved.length &&
             <p>Excluded {result.excluded_count} nominations without a unique eligible match. Check Recruitment for details.</p>}
-          {result.requested_time && <p>Requested timing · {result.requested_time}. Nothing has been scheduled.</p>}
+          {result.requested_time && (!timing || timing.status === "ready") && <p>Requested timing · {result.requested_time}. Nothing has been scheduled.</p>}
           {result.unresolved.map(name => <div className="atlas-person atlas-excluded" key={name}>
             <strong>{name}</strong><span>Excluded · needs review</span>
           </div>)}
@@ -175,16 +316,10 @@ function AtlasPanel({year, user, close}: {year: number | null; user: User; close
           <strong>{template.subject}</strong>
           <details><summary>View email body</summary><MessagePreview body={template.body} /></details>
         </div>
-        {!!result.matched.length && <div className="atlas-controls">
+        <div className="atlas-controls">
           <small>Verify the marked fields in the composer before saving.</small>
-          <button type="button" className="primary" onClick={() => {
-            if (/^\/campaigns\/new\/?$/.test(pathname) &&
-                !window.confirm("Replace the current campaign? Unsaved changes will be lost.")) return;
-            close();
-            navigate(`/campaigns/new?competition_id=${result.competition_id}&event_year=${year}`,
-              {state: {owner: user.id, wave: result}});
-          }}>Open campaign</button>
-        </div>}
+          <button type="button" className="primary" disabled={!canOpen} onClick={openCampaign}>Open campaign</button>
+        </div>
       </section>}
     </div>
   </Modal>;

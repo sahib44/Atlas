@@ -47,6 +47,9 @@ def test_ask_named_invites_resolve_locally_without_scheduling(client):
     assert result["requested_time"] == "tomorrow at 5 pm"
     assert result["matched"] == [{"id": amal["judge_id"], "name": "Amal West"}]
     assert result["unresolved"] == ["Kim Hall"]
+    late = ok(ask(client, "Send first waves to Amal West and Kim Hall at 9 pm for Short Film"))
+    assert late["timing"]["status"] == "late"
+    assert late["matched"] == result["matched"] and late["unresolved"] == ["Kim Hall"]
     assert outreach_state() == before
 
 
@@ -199,3 +202,76 @@ def test_role_revocation_during_model_call_blocks_results(client, mock_messages,
 
     monkeypatch.setattr(atlas_intent, "classify", revoke)
     assert ask(client, "Invite all eligible judges for Short Film").status_code == 403
+
+def test_conversation_opens_empty_and_preserves_scope(client):
+    login(client, "chair")
+    film = competition(client, "Short Film")
+    one = review(client, submit(client, film, name="Fixture One", address="one@example.org"))
+    review(client, submit(client, film, name="Fixture Two", address="two@example.org"))
+    login(client, "competitions")
+    before = outreach_state()
+    for text in ("Let's send some Short Film first waves", "Send first waves to current short film judges"):
+        wave = ok(ask(client, text))
+        assert wave["needs_audience"] and wave["matched"] == []
+        assert wave["timing"] is None and wave["requested_time"] is None
+    def reply(text):
+        return ok(client.post("/api/recruitment/ask", json={
+            "question": text, "context_competition": "Short Film", "event_year": 2027,
+        }))
+    assert reply("Fixture One")["matched"] == [{"name": "Fixture One", "id": one["judge_id"]}]
+    assert len(reply("the ones approved for Short Film")["matched"]) == 2
+    for text in ("the ones approved for Business Venture", "don't send", "send follow-ups", "send reminders"):
+        assert reply(text) == {"unsupported": True}
+    assert outreach_state() == before
+
+
+def test_time_is_local_and_model_cannot_override_it(client, mock_messages):
+    login(client, "chair")
+    requests, responses = mock_messages
+    responses.append('{"intent":"unsupported","audience":"named","has_time":true}')
+    result = ok(ask(client, "Invite Fixture One for Short Film at 9 p.m."))
+    assert result["timing"]["status"] == "late" and len(requests) == 1
+    assert "9 p.m." not in str(requests)
+    for text, status in [("8 tmrw", "ready"), ("tomorrow at 5", "ambiguous"),
+                         ("5 p.m.", "ready"), ("5:01 p.m.", "late"), ("17:01", "late"),
+                         ("9pm tomorrow", "late"), ("tomorrow", "unclear")]:
+        data = ok(client.post("/api/recruitment/ask", json={
+            "question": text, "context_competition": "Short Film", "event_year": 2027,
+        }))
+        assert data["timing_only"] and data["timing"]["status"] == status
+        if status == "late":
+            assert "tomorrow at 8 a.m. ET" in data["timing"]["proposal"]
+        if text == "8 tmrw":
+            assert data["timing"]["label"] == "8:00 a.m. ET"
+    assert len(requests) == 1
+
+
+def test_old_account_and_wrong_competition_cannot_handoff_or_save(client):
+    login(client, "chair")
+    owner = ok(client.get("/api/auth/me"))["id"]
+    film = competition(client, "Short Film")
+    judge = review(client, submit(client, film, name="Fixture One", address="one@example.org"))
+    payload = {"owner_id": owner, "event_year": 2027, "competition_id": film["id"],
+               "competition": "Short Film", "names": ["Fixture One"]}
+    def check(**changes):
+        return client.post("/api/recruitment/first-wave", json={**payload, **changes})
+    assert ok(check())["available_slots"] == 3
+    assert client.post("/api/campaigns", json={
+        "name": "Demo", "subject_template": "Demo", "body_template": "Demo",
+        "pilot_competition_id": film["id"], "judge_ids": [judge["judge_id"]],
+        "first_wave_names": ["Fixture One"], "first_wave_owner": owner,
+        "first_wave_addresses": {judge["judge_id"]: "previous@example.org"},
+    }).status_code == 409
+    assert check(competition_id=competition(client, "Business Venture")["id"]).status_code == 409
+    assert check(event_year=2026).status_code == 409
+    login(client, "competitions")
+    assert check().status_code == 409
+    assert client.post("/api/recruitment/ask", json={
+        "question": "Fixture One", "context_competition": "Short Film", "event_year": 2027, "owner_id": owner,
+    }).status_code == 409
+    assert client.post("/api/campaigns", json={
+        "name": "Demo", "subject_template": "Demo", "body_template": "Demo",
+        "pilot_competition_id": film["id"], "judge_ids": [judge["judge_id"]],
+        "first_wave_names": ["Fixture One"], "first_wave_owner": owner,
+    }).status_code == 409
+    assert ok(client.get("/api/campaigns"))["total"] == 0

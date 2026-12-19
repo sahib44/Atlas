@@ -422,6 +422,7 @@ class MergeEvent(Record, Base):
 class Campaign(Record, Base):
     __tablename__ = "campaigns"
     event_year: Mapped[int | None] = mapped_column(Integer)
+    first_wave: Mapped[bool] = mapped_column(Boolean, server_default=text("false"), default=False)
     allow_declined_outreach: Mapped[bool] = mapped_column(Boolean, server_default=text("false"), default=False)
     name: Mapped[str] = mapped_column(String(200))
     subject_template: Mapped[str] = mapped_column(Text)

@@ -49,10 +49,10 @@ test("Ask Atlas only prepares eligible first-wave invites until explicit save", 
     const body = page.getByLabel("Email body");
     await expect(body).toHaveValue(/judged asynchronously/);
     await body.fill((await body.inputValue()).replace(/{{verify_\w+}}/g, "fixture"));
-    expect(writes).toEqual(["/api/recruitment/ask", "/api/recruitment/ask"]);
+    expect(writes).toEqual(["/api/recruitment/ask", "/api/recruitment/ask", "/api/recruitment/first-wave"]);
     await save.click();
     await expect(page.getByText("Draft saved")).toBeVisible();
-    expect(writes).toEqual(["/api/recruitment/ask", "/api/recruitment/ask", "/api/campaigns"]);
+    expect(writes).toEqual(["/api/recruitment/ask", "/api/recruitment/ask", "/api/recruitment/first-wave", "/api/campaigns"]);
   } finally { await lead.dispose(); }
 });
 
@@ -159,5 +159,124 @@ test("a second invitation requires confirmation before replacing the open compos
     await expect(body).toHaveValue(new RegExp(competitions[i]));
     await expect(page.getByText(/tomorrow at 4 pm.*Nothing has been scheduled/)).toBeVisible();
     if (!i) await body.fill("Unsaved demo text");
+  }
+});
+
+test("first-wave conversation keeps the preview and checks seats across tabs", async ({page, playwright, baseURL}) => {
+  const lead = await playwright.request.newContext({baseURL});
+  const confirmed: string[] = [];
+  let draft: string | undefined;
+  try {
+    await writeJson(lead, "/auth/login", {email: "lead@example.com", password: "lead"});
+    await writeJson(page.request, "/auth/login", {email: "gch@example.com", password: "gch"});
+    const catalog = await readJson(lead, "/competitions?event_year=2027&page_size=100");
+    const venture = catalog.items.find((r:{name:string}) => r.name === "Business Venture");
+    const group = randomUUID().slice(0, 8);
+    const people = [];
+    for (const label of ["A", "B", "C", "D", "E"]) {
+      const name = `Fixture ${label} ${group}`;
+      const candidate = await writeJson(page.request, "/recruitment", {
+        name, email: randomUUID() + "@example.org", competition_id: venture.id, qualifications: "Demo reviewer",
+      });
+      await approveNomination(lead, candidate);
+      people.push({...candidate, name});
+    }
+    const names = people.map(p => p.name);
+    await page.goto("/dashboard");
+    await page.getByRole("button", {name:"Ask Atlas"}).click();
+    const panel = page.getByRole("dialog", {name:"Ask Atlas"});
+    const ask = async (question: string) => {
+      await panel.getByLabel("Ask about your workspace").fill(question);
+      const response = page.waitForResponse(r => r.url().endsWith("/recruitment/ask"));
+      await panel.getByRole("button", {name:"Ask", exact:true}).click();
+      expect((await response).ok()).toBe(true);
+      await expect(panel.getByLabel("Ask about your workspace")).toBeEditable();
+    };
+    const open = panel.getByRole("button", {name:"Open campaign"});
+    const choices = panel.getByRole("checkbox");
+    await ask("Let's send some Short Film first waves");
+    await expect(panel).toContainText("Who do you want to send it to?");
+    await expect(panel).toContainText("You have been nominated to judge Short Film");
+    await expect(panel).not.toContainText("Requested timing");
+    await expect(choices).toHaveCount(0);
+    await expect(open).toBeDisabled();
+    await ask("the ones approved for Short Film");
+    await expect(panel).not.toContainText("Who do you want");
+    await ask("Send Short Film reminders");
+    await expect(panel).toContainText("No approved template");
+    await ask("Send first waves to " + names[0] + " at 9 pm");
+    await expect(panel).toContainText("Which competition?");
+    await ask("Business Venture");
+    await expect(choices).toHaveCount(1);
+    await expect(panel).toContainText(names[0]);
+    await expect(panel).toContainText("tomorrow at 8 a.m. ET");
+    await expect(open).toBeDisabled();
+    await ask("Load up emails for Business Venture judges");
+    await expect(panel).toContainText("Which email type");
+    await ask("first waves");
+    await expect(panel).toContainText("Who do you want");
+    await ask(names.slice(0, 4).join(", "));
+    await expect(choices).toHaveCount(4);
+    await expect(panel).toContainText("Choose up to 3");
+    await expect(panel.locator("input:checked")).toHaveCount(0);
+    await choices.nth(2).check();
+    await ask("9 p.m.");
+    await expect(panel).toContainText("tomorrow at 8 a.m. ET");
+    await expect(open).toBeDisabled();
+    await ask(names[2]);
+    await expect(open).toBeDisabled();
+    await panel.getByRole("button", {name:"Use tomorrow at 8 a.m. ET"}).click();
+    await expect(open).toBeEnabled();
+    await ask("3 tmrw");
+    await expect(panel).toContainText("AM or PM");
+    await expect(open).toBeDisabled();
+    await ask("PM");
+    await expect(panel).toContainText("3:00 p.m. ET");
+    await ask("5:01 p.m.");
+    await expect(open).toBeDisabled();
+    await ask("8 tmrw");
+    await expect(panel).toContainText("8:00 a.m. ET");
+    await expect(open).toBeEnabled();
+
+    for (const candidate of people.slice(0, 2)) {
+      await writeJson(lead, `/recruitment/${candidate.id}/response`, {status:"accepted"});
+      confirmed.push((await writeJson(lead, `/recruitment/${candidate.id}/confirm`)).id);
+    }
+    await ask(names.slice(2).join(", "));
+    await expect(choices).toHaveCount(3);
+    await expect(panel).toContainText("Choose up to 1");
+    await choices.first().check();
+    await expect(choices.last()).toBeDisabled();
+    const reserve = async () => (await writeJson(lead, "/campaigns", {
+      name: "Outstanding demo", subject_template: "Demo", body_template: "Demo",
+      judge_ids: [people[4].judge_id], first_wave_names:[names[4]], pilot_competition_id: venture.id,
+    })).id;
+    draft = await reserve();
+    await open.click();
+    await expect(panel).toContainText("No open spots");
+    await expect(open).toBeDisabled();
+    await ask("the ones approved for Business Venture");
+    await expect(panel).toContainText("2 confirmed · 1 reserved");
+    await expect(panel).toContainText(names[2]);
+    await expect(panel).not.toContainText(names[4]);
+    await expect(open).toBeDisabled();
+    await writeJson(lead, `/campaigns/${draft}/cancel`);
+    draft = undefined;
+    await ask(names[2]);
+    await open.click();
+    await expect(page.locator(".recipient-chip")).toHaveCount(1);
+    await expect(page.locator(".recipient-chip")).toContainText(names[2]);
+    draft = await reserve();
+    const body = page.getByLabel("Email body");
+    await body.fill((await body.inputValue()).replace(/{{verify_\w+}}/g, "fixture"));
+    await page.getByText("Save draft & review").click();
+    await expect(page.getByText(/enough open judge slots/)).toBeVisible();
+    await page.reload();
+    await expect(page.getByText(/invitation preview has expired/)).toBeVisible();
+    await expect(page.locator(".recipient-chip")).toHaveCount(0);
+  } finally {
+    if (draft) await writeJson(lead, `/campaigns/${draft}/cancel`);
+    for (const id of confirmed) await writeJson(lead, `/recruitment/assignments/${id}/withdraw`);
+    await lead.dispose();
   }
 });

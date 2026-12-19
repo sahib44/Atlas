@@ -117,12 +117,22 @@ class FirstWaveIn(Input):
     names: FirstWaveNames
 
 
+class FirstWaveCheck(FirstWaveIn):
+    owner_id: UUID | None = None
+    competition_id: UUID | None = None
+    event_year: int | None = None
+
+
 class AtlasQuestion(Input):
+    owner_id: UUID | None = None
+    context_competition: Literal["Short Film", "Business Venture"] | None = None
     event_year: int = Field(ge=2000, le=2200)
     question: str = Field(min_length=1, max_length=2000)
 
 
 class CampaignIn(Input):
+    first_wave_owner: UUID | None = None
+    first_wave_addresses: dict[UUID, str] | None = None
     first_wave_names: FirstWaveNames | None = None
     request_id: UUID | None = None
     name: str = Field(min_length=1, max_length=200)

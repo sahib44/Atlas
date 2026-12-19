@@ -8,7 +8,10 @@ from fastapi import APIRouter, Depends, Query, File, UploadFile, Response
 from sqlalchemy import select, func
 from .db import get_db, now
 from .assignments import lock_assignments
-from .recruitment import resolve_first_wave, RESPONSE_THANKS_PREFIX, contact_suppressed, email_contacts, outreach_block
+from .recruitment import (
+    RESPONSE_THANKS_PREFIX, candidate_address, contact_suppressed, email_contacts, outreach_block,
+    resolve_first_wave,
+)
 from .models import *
 from .schemas import CampaignIn, ObjectView, Page, Failure
 from .auth import require, current_user, allowed, fail, COMPETITIONS_ROLES
@@ -89,11 +92,43 @@ def campaigns(
     return page(db, stmt, page_no, page_size)
 
 
+def validate_first_wave(db, competition, names, judge_ids, *, exclude_campaign_id=None):
+    wave = resolve_first_wave(db, competition.name, names, exclude_campaign_id=exclude_campaign_id)
+    if (wave["competition_id"] != str(competition.id) or wave["unresolved"]
+            or {m["id"] for m in wave["matched"]} != set(map(str, judge_ids))):
+        fail("stale_first_wave", "The eligible judges changed. Check the names again in Recruitment.", 409)
+    if len(wave["matched"]) > wave["available_slots"]:
+        fail("first_wave_capacity", "There aren't enough open judge slots. Review the first wave in Recruitment.", 409)
+
+
+def validate_saved_first_wave(db, campaign, recipients, *, retry=False):
+    lock_contact_writes(db)
+    competition = get(db, PilotCompetition, campaign.pilot_competition_id)
+    # On initial queue, the campaign already reserves all of its recipients.
+    # A failed recipient reserves nothing, so retries must count their siblings.
+    validate_first_wave(db, competition, [r.recipient_name for r in recipients],
+                        [r.judge_id for r in recipients], exclude_campaign_id=None if retry else campaign.id)
+    for rec in recipients:
+        if candidate_address(get(db, Judge, rec.judge_id)) != rec.recipient_email or db.scalar(
+            select(PilotNomination.id).where(
+                PilotNomination.pilot_id == competition.id, PilotNomination.judge_id == rec.judge_id,
+                PilotNomination.reopened_at > campaign.created_at,
+            )
+        ):
+            fail("stale_first_wave", "A judge request changed. Review the first wave in Recruitment.", 409)
+
+
 @router.post("/campaigns", response_model=ObjectView)
 def create(data: CampaignIn, user=Depends(require("campaigns")), db=Depends(get_db)):
+    if (data.first_wave_owner is not None or data.first_wave_addresses is not None) and (
+            data.first_wave_owner != user.id or data.first_wave_names is None or data.first_wave_addresses is None):
+        fail("stale_first_wave", "Reopen this first wave with the account that prepared it.", 409)
     lock_assignments(db)
     if data.request_id:
         payload = data.model_dump(mode="json", exclude={"request_id"})
+        if data.first_wave_owner is None:
+            payload.pop("first_wave_owner", None)
+            payload.pop("first_wave_addresses", None)
         if data.first_wave_names is None:
             payload.pop("first_wave_names", None)  # Preserve earlier request signatures.
         signature = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
@@ -104,7 +139,7 @@ def create(data: CampaignIn, user=Depends(require("campaigns")), db=Depends(get_
             campaign = get(db, Campaign, previous.campaign_id)
             count = db.scalar(select(func.count()).select_from(Recipient).where(Recipient.campaign_id == campaign.id))
             return {**serialize(campaign), "recipient_count": count, "excluded": previous.excluded}
-    if any(recipient.add_to_directory for recipient in data.recipients):
+    if data.first_wave_names is not None or any(recipient.add_to_directory for recipient in data.recipients):
         lock_contact_writes(db)
     render_template(data.subject_template, {})
     render_template(data.body_template, {})
@@ -116,15 +151,15 @@ def create(data: CampaignIn, user=Depends(require("campaigns")), db=Depends(get_
     if data.first_wave_names is not None:
         if not pilot or not allowed(user, "judges") or data.recipients or data.allow_declined_outreach:
             fail("invalid_first_wave", "Select approved nominees in Recruitment.")
-        wave = resolve_first_wave(db, pilot.name, data.first_wave_names)
-        if (wave["competition_id"] != str(pilot.id) or wave["unresolved"]
-                or {m["id"] for m in wave["matched"]} != set(map(str, data.judge_ids))):
-            fail("stale_first_wave", "The eligible judges changed. Check the names again in Recruitment.", 409)
+        validate_first_wave(db, pilot, data.first_wave_names, data.judge_ids)
     if pilot and pilot.deleted_at:
         fail("not_found", "Competition not found.", 404)
     judges = db.scalars(select(Judge).where(Judge.id.in_(data.judge_ids), Judge.merged_into_id.is_(None))).all()
     if len(judges) != len(set(data.judge_ids)):
         fail("invalid_recipients", "A selected judge no longer exists. Refresh the recipients.")
+    if data.first_wave_addresses is not None and data.first_wave_addresses != {
+            judge.id: candidate_address(judge) for judge in judges}:
+        fail("stale_first_wave", "A recipient address changed. Reopen Ask Atlas to review the recipients.", 409)
     if data.allow_declined_outreach and not pilot:
         fail("competition_required", "Manual follow-up to a declined candidate requires their competition.")
     if data.event_year and pilot and data.event_year != pilot.event_year:
@@ -146,7 +181,12 @@ def create(data: CampaignIn, user=Depends(require("campaigns")), db=Depends(get_
             first, _, last = name.partition(" ")
             judge = write_judge(db, {"display_name": name, "first_name": first, "last_name": last, "primary_email": address}, user, source="campaign recipient")
         contacts.append((judge, address, name))
-    campaign = Campaign(name=clean(data.name), subject_template=clean(data.subject_template), body_template=clean(data.body_template), variables=data.variables, created_by=user.id, pilot_competition_id=pilot.id if pilot else None, allow_declined_outreach=data.allow_declined_outreach, event_year=pilot.event_year if pilot else data.event_year)
+    campaign = Campaign(
+        name=clean(data.name), subject_template=clean(data.subject_template), body_template=clean(data.body_template),
+        variables=data.variables, created_by=user.id, pilot_competition_id=pilot.id if pilot else None,
+        allow_declined_outreach=data.allow_declined_outreach, event_year=pilot.event_year if pilot else data.event_year,
+        first_wave=data.first_wave_names is not None,
+    )
     db.add(campaign)
     db.flush()
     seen = set()
@@ -163,6 +203,8 @@ def create(data: CampaignIn, user=Depends(require("campaigns")), db=Depends(get_
         if address in seen:
             reason = "Duplicate normalized email"
         if reason:
+            if campaign.first_wave:
+                fail("stale_first_wave", "Review the selected judges in Recruitment.", 409)
             excluded.append({"judge_name": name, "reason": reason})
             continue
         seen.add(address)
@@ -323,7 +365,10 @@ def transition(
                        f"/campaigns/{id}", recipient_user_id=campaign.created_by)
         elif action == "queue":
             competition = db.get(PilotCompetition, campaign.pilot_competition_id) if campaign.pilot_competition_id else None
-            for rec in db.scalars(select(Recipient).where(Recipient.campaign_id == id)):
+            recipients = db.scalars(select(Recipient).where(Recipient.campaign_id == id)).all()
+            if campaign.first_wave:
+                validate_saved_first_wave(db, campaign, recipients)
+            for rec in recipients:
                 judge = db.get(Judge, rec.judge_id) if rec.judge_id else None
                 if judge and judge.merged_into_id:
                     rec.status, rec.failure_reason = "cancelled", "Contact was merged"
@@ -516,6 +561,7 @@ def retry(id: UUID, user=Depends(require("jobs")), db=Depends(get_db)):
     if not initial:
         fail("not_found", "Message not found.", 404)
     if initial.related_campaign_recipient_id:
+        lock_assignments(db)
         initial_rec = get(db, Recipient, initial.related_campaign_recipient_id)
         get(db, Campaign, initial_rec.campaign_id, True)
     item = db.scalar(
@@ -531,6 +577,8 @@ def retry(id: UUID, user=Depends(require("jobs")), db=Depends(get_db)):
         campaign = get(db, Campaign, rec.campaign_id)
         if campaign.status == "cancelled":
             fail("cancelled", "Cancelled campaigns cannot be retried.")
+        if campaign.first_wave:
+            validate_saved_first_wave(db, campaign, [rec], retry=True)
         rec.status, campaign.status = "queued", "queued"
     item.status, item.attempt_count, item.available_at, item.last_error = (
         "queued",

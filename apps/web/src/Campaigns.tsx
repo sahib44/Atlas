@@ -1,4 +1,4 @@
-import { invitation, MessagePreview, type Wave } from "./FirstWave";
+import { invitation, MessagePreview, useTransferredWave } from "./FirstWave";
 import { useEffect, useRef, useState } from "react";
 import {
   Link,
@@ -147,8 +147,7 @@ export function CampaignNew() {
   const pilot = useData<Row>(`/competitions/${pilotId}`, !!pilotId);
   const location = useLocation();
   const user = useUser();
-  const wave: Wave | undefined = user && location.state?.owner === user.id
-    && location.state.wave.competition_id === pilotId ? location.state.wave : undefined;
+  const wave = useTransferredWave(user?.id, pilotId, Number(params.get("event_year")));
   const prepared = wave && invitation(wave.competition, wave.event_year);
   const ids: string[] = wave?.matched.map(m => m.id) ?? location.state?.judge_ids ?? [];
   const workspaceReturn = location.state?.workspaceReturn || "/campaigns";
@@ -171,6 +170,9 @@ export function CampaignNew() {
   const [template, setTemplate] = useState("");
   const [subject, setSubject] = useState(prepared?.subject || "");
   const [body, setBody] = useState(prepared?.body || "");
+  const staleRecipients = !!wave && initialized && (initial.isError || initial.data?.length !== ids.length ||
+    recipients.some(r => !initial.data?.some(item => item.id === r.judge_id && item.name === r.name &&
+      item.email === r.email && !item.do_not_contact)));
   const incomplete = !!wave && /{{\s*verify_/.test(subject + body);
   const [fileCount, setFileCount] = useState(0);
   const [usedTemplate, setUsedTemplate] = useState(false);
@@ -179,6 +181,9 @@ export function CampaignNew() {
   const draftRequest = useRef<{ signature: string; id: string } | null>(null);
   const submittingDraft = useRef(false);
   const [savingDraft, setSavingDraft] = useState(false);
+  if ((location.state?.waveKey || location.state?.wave) && (!wave || !prepared || !can(user, "judges"))) {
+    return <p role="alert">This invitation preview has expired. Reopen Ask Atlas to check the recipients.</p>;
+  }
   return (
     <div className="outreach outreach-composer">
       <Back to={backTo}>{backLabel}</Back>
@@ -196,11 +201,15 @@ export function CampaignNew() {
       <form
         onSubmit={async (e) => {
           e.preventDefault();
-          if (submittingDraft.current || created || incomplete) return;
+          if (submittingDraft.current || created || incomplete || staleRecipients || (wave && (!initialized || !recipients.length))) return;
           const fd = new FormData(e.currentTarget);
           const payload = {
             name: fd.get("name"),
-            ...(wave && { first_wave_names: wave.matched.filter(m => recipients.some(r => r.judge_id === m.id)).map(m => m.name) }),
+            ...(wave && {
+              first_wave_owner: user?.id,
+              first_wave_addresses: Object.fromEntries(recipients.map(r => [r.judge_id, r.email])),
+              first_wave_names: wave.matched.filter(m => recipients.some(r => r.judge_id === m.id)).map(m => m.name),
+            }),
             subject_template: fd.get("subject"),
             body_template: fd.get("body"),
             judge_ids: recipients.filter(r => r.judge_id).map(r => r.judge_id),
@@ -253,7 +262,7 @@ export function CampaignNew() {
               {wave && wave.excluded_count > 0 && !wave.unresolved.length &&
                 <p>Excluded {wave.excluded_count} nominations without a unique eligible match.</p>}
               {!!wave?.unresolved.length && <p>Needs review · {wave.unresolved.join(", ")}. Excluded from this draft.</p>}
-              {wave && initialized && initial.data?.length !== ids.length && <p role="alert">Some judges are no longer available. Check the selection.</p>}
+              {staleRecipients && <p role="alert">Recipient details changed or are unavailable. Reopen Ask Atlas to check the selection.</p>}
               <fieldset className="outreach-fieldset" disabled={ids.length > 0 && !initialized}>
                 <legend className="outreach-sr-only">Campaign recipients</legend>
                 {wave ? <RecipientChips recipients={recipients} onChange={setRecipients} /> : <RecipientPicker recipients={recipients} onChange={setRecipients} />}
@@ -322,7 +331,7 @@ export function CampaignNew() {
         <ErrorBox error={action.error} />
         <div className="form-footer">
           <Link className="button" to={backTo}>Cancel</Link>
-          <button className="primary" disabled={incomplete || savingDraft || !!created || !recipients.length || (ids.length > 0 && !initialized)}>
+          <button className="primary" disabled={incomplete || staleRecipients || savingDraft || !!created || !recipients.length || (ids.length > 0 && !initialized)}>
             <Mail size={16} /> {savingDraft ? "Saving draft…" : "Save draft & review"}
           </button>
         </div>

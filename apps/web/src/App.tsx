@@ -1,4 +1,4 @@
-import { AtlasLauncher } from "./FirstWave";
+import { AtlasLauncher, WaveTransfer } from "./FirstWave";
 import { createContext, useContext, useState, useEffect, useRef, lazy, Suspense } from "react";
 import {
   Routes,
@@ -467,6 +467,7 @@ export default function App() {
   return (
     <SessionScope.Provider key={scope} value={scope}>
     <Auth.Provider value={user}>
+    <WaveTransfer>
       <BackgroundNotice />
       <div className={collapsed ? "app sidebar-collapsed" : "app"}>
         <aside className={collapsed ? "sidebar collapsed" : "sidebar"}>
@@ -670,6 +671,7 @@ export default function App() {
           </footer>
         </div>
       </div>
+    </WaveTransfer>
     </Auth.Provider>
     </SessionScope.Provider>
   );

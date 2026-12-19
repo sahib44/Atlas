@@ -95,3 +95,8 @@ dialog.atlas-review { width: min(846px, 100vw - 2 * var(--atlas-right)); }
   .atlas-review textarea { min-height: 52px; height: 60px; }
   .atlas-review .atlas-columns p { margin-bottom: 8px; }
 }
+
+.atlas-options { max-height: min(220px, 27dvh); overflow-y: auto; }
+.atlas-options .atlas-person { flex-direction: row; justify-content: flex-start; cursor: pointer; }
+.atlas-options input[type="checkbox"] { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--primary); }
+.atlas-options label:has(input:checked) { color: var(--accent); }
