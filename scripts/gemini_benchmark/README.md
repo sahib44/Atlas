@@ -41,3 +41,18 @@ For a live run on macOS in zsh, first verify billing is disabled for this key's 
 ```zsh
 ( unset GEMINI_API_KEY; read -rs 'GEMINI_API_KEY?Gemini key: ' && echo && export GEMINI_API_KEY SSL_CERT_FILE=/etc/ssl/cert.pem && python3 scripts/gemini_benchmark/benchmark.py --turns --model gemini-3.1-flash-lite --live --confirm-billing-disabled )
 ```
+
+### Native tool-call smoke (separate from the span-extraction benchmark)
+
+From this checkout run `./scripts/test-outreach-tools.sh` for offline mock and dispatcher checks.
+With Docker running, an operator who has verified billing is disabled can run
+`./scripts/test-outreach-tools.sh --live-gemini --confirm-billing-disabled`.
+Enter the API key at the hidden prompt, not on the command line. The container
+uses its own system CA store. Nothing reads a local .env or contacts a real
+judge. This explicit mode sends the runtime guide, tool schemas, fixed fictional
+user text, and previously verified fictional draft fields to Gemini. It sends
+neither database results nor addresses. One disposable Short Film dialogue tests
+preparing Sam Sample and correcting the recipient to Jo Sample (at most two
+requests). No retries, including on 429. Each turn checks native calls against
+the actual Atlas dispatcher and reports the verified recipient, not extraction
+accuracy. Mock passes are protocol evidence only. This is not an app rollout.

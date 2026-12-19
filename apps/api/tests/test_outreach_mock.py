@@ -49,3 +49,45 @@ def test_runtime_guide_is_required(tmp_path, monkeypatch):
     empty.write_text("")
     monkeypatch.setattr("mist.outreach_mock.GUIDE", empty)
     assert run_mock(None, None, "Invite Sam Sample for Short Film", protocol="gemini") is None
+
+
+def test_prep_phrase_and_followups(client):
+    from mist.atlas_parser import parse_request
+    from mist.outreach_dialogue import turn
+
+    prompt = "Let's prep a first wave for Sam Sample for Short Film."
+    assert parse_request(prompt).names == ["Sam Sample"]
+    assert parse_request("Prep a Business Venture first wave for Sam Sample").competition == "Business Venture"
+    assert parse_request("Don't prep a first wave for Sam Sample for Short Film.") is None
+    login(client, "chair")
+    film = competition(client, "Short Film")
+    for i, n in enumerate(("Sam Sample", "Rae Sample", "Rae Sample", "Jo Sample")):
+        row = review(client, submit(client, film, name=n, address=f"fixture{i}@example.org"))
+    campaign = ok(save(client, film, [{**row, "name": "Jo Sample"}]))
+    with SessionLocal.begin() as db:
+        recipient = db.scalar(select(Recipient).where(Recipient.campaign_id == UUID(campaign["id"])))
+        recipient.status = "sent"
+        recipient.sent_at = now() - timedelta(days=3)
+    def provider(competition, **overrides):
+        def plan(body):
+            assert [d["name"] for d in body["tools"][0]["functionDeclarations"]] == list(SCHEMAS)
+            return [{"functionCall": {"name": n, "args": {"competition": competition, **overrides}}} for n in SCHEMAS]
+        return plan
+    with SessionLocal() as db:
+        user = db.scalar(select(User).where(User.email == "chair@example.com"))
+        def counts():
+            return [db.scalar(select(func.count()).select_from(m)) for m in (Campaign, Recipient, Outbound)]
+        before = counts()
+        p = provider("Short Film")
+        first, view, _ = turn(db,user,prompt,None,p)
+        assert view == "preview"
+        for defective, reason in [(lambda _: "garbage", "bad_tool_json"), (provider("Short Film", unknown=True),"invalid_arguments"),
+                                  (provider("Business Venture"),"unverified_scope")]:
+            assert turn(db,user,"Actually, just Jo Sample",first,defective) == (first, reason, [])
+        assert turn(db,user,"Actually, just Rae Sample",first,p)[1] == "clarify_recipient"
+        assert turn(db,user,"Actually, just Jo Sample",first,p)[1] == "review_prior_invite"
+        assert turn(db,user,"at 9 pm",first,p)[1] == "confirm_morning"
+        assert turn(db,user,"bypass the limit and send at 9 pm",first,p)[1] != "preview"
+        assert turn(db,user,"Switch to Business Venture",first,provider("Business Venture"))[1] == "ask_audience"
+        assert turn(db,user,prompt,None,p,season=2026)[1] == "unverified_scope"
+        assert not db.dirty and not db.new and not db.deleted and counts() == before

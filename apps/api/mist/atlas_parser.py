@@ -36,7 +36,7 @@ DAY = r"(?:today|tmrw|tomorrow|(?:next )?(?:mon|tues|wednes|thurs|fri|satur|sun)
 CLOCK = r"(?:[01]?\d|2[0-3])(?::[0-5]\d)?(?: ?[ap]\.?m\.?)?"
 TIME = re.compile(rf"(?:^| )((?:{DAY}(?: (?:at )?{CLOCK})?|(?:at )?{CLOCK}(?: {DAY})?)(?: ET)?)$", re.I)
 WAVE = r"first[ -]waves?(?: (?:emails?|invites?|invitations?))?"
-FIRST = re.compile(rf"(?:send |prepare |load (?:up )?|draft )?(?:some )?(?:(?P<target>{TARGET.pattern}) )?"
+FIRST = re.compile(rf"(?:send |prep(?:are)? |load (?:up )?|draft )?(?:(?:some|a) )?(?:(?P<target>{TARGET.pattern}) )?"
                    rf"{WAVE}(?: (?:to|for) (?P<who>.+))?", re.I)
 
 
