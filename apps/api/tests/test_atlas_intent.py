@@ -225,7 +225,12 @@ def test_conversation_opens_empty_and_preserves_scope(client):
             "question": text, "context_competition": "Short Film", "event_year": 2027,
         }))
     assert reply("Fixture One")["matched"] == [{"name": "Fixture One", "id": one["judge_id"]}]
-    assert len(reply("the ones approved for Short Film")["matched"]) == 2
+    approved = reply("the ones approved for Short Film")
+    assert len(approved["matched"]) == 2
+    alias = reply("current approved nominations")
+    assert alias["continuation"] and alias["competition"] == "Short Film"
+    assert alias["matched"] == approved["matched"] and not alias["unresolved"]
+    assert ok(ask(client, "current approved nominations")) == {"unsupported": True}
     for correction in ("Actually, just Fixture One", "Fixture One instead"):
         corrected = reply(correction)
         assert corrected["continuation"]

@@ -133,3 +133,25 @@ test("leaving a pending handoff cancels navigation and a tournament change reset
   await expect(panel).not.toContainText("Sam Sample");
   await expect(open).toHaveCount(0);
 });
+
+test("current approved nominations selects the eligible Short Film group", async ({page, baseURL}) => {
+  test.skip(baseURL !== "http://127.0.0.1:15190", "Requires the dedicated Atlas session mock");
+  await writeJson(page.request, "/auth/login", {email: "chair@example.com", password: "fictionalDemoAtlas42"});
+  await page.goto("/dashboard");
+  await page.getByRole("button", {name: "Ask Atlas"}).click();
+  const panel = page.getByRole("dialog", {name: "Ask Atlas"});
+  const ask = async (text: string) => {
+    await panel.getByLabel("Ask about your workspace").fill(text);
+    await panel.getByRole("button", {name: "Ask", exact: true}).click();
+  };
+  await ask("Let's send some Short Film first waves");
+  await expect(panel).toContainText("Who do you want to send it to?");
+  await ask("current approved nominations");
+  await expect(panel.getByRole("checkbox")).toHaveCount(2);
+  for (const name of ["Sam Sample", "Jo Sample"]) {
+    await expect(panel.getByRole("checkbox", {name})).toBeChecked();
+  }
+  await expect(panel).toContainText("Email outreach / Short Film");
+  await expect(panel).not.toContainText("Excluded · needs review");
+  await expect(panel.getByRole("button", {name: "Open campaign"})).toBeEnabled();
+});

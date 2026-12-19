@@ -29,7 +29,7 @@ PARAPHRASES = (
 COMPETITIONS = ("Short Film", "Business Venture")
 TARGET = re.compile(r"\b(?:" + "|".join(map(re.escape, COMPETITIONS)) + r")\b", re.I)
 GROUP = re.compile(
-    r"(?:(?:the )?ones approved|(?:all )?(?:(?:approved|eligible|uncontacted|not[- ]yet[- ]contacted) (?:judges|nominees|candidates)"
+    r"(?:current approved nominations|(?:the )?ones approved|(?:all )?(?:(?:approved|eligible|uncontacted|not[- ]yet[- ]contacted) (?:judges|nominees|candidates)"
     r"|(?:eligible )?(?:judges|nominees|candidates) (?:who |we )?(?:haven['’]t been|haven['’]t|have not been|not yet) contacted"
     r"|everyone eligible))", re.I)
 DAY = r"(?:today|tmrw|tomorrow|(?:next )?(?:mon|tues|wednes|thurs|fri|satur|sun)day)"
