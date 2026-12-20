@@ -792,12 +792,17 @@ def ask_recruitment(data: AtlasQuestion, request: Request, user=Depends(require(
     planner = atlas_gemini_demo.mode(db)
     interpreted = None
     planner_status = {}
-    actions = planner and os.getenv("MIST_GEMINI_ACTIONS") == "1"
+    semantic = planner and os.getenv("MIST_GEMINI_SEMANTIC") == "1"
+    actions = semantic or (planner and os.getenv("MIST_GEMINI_ACTIONS") == "1")
     if actions:
-        from .gemini_actions import interpret
         actor_id = user.id
         db.rollback()
-        interpreted, planner_status = interpret(data.question, data.context_competition, planner)
+        if semantic:
+            from .semantic_demo import interpret
+            interpreted, planner_status = interpret(data, planner)
+        else:
+            from .gemini_actions import interpret as interpret_fixture
+            interpreted, planner_status = interpret_fixture(data.question, data.context_competition, planner)
         user = current_user(session_user(request, db), db)
         if user.id != actor_id or not allowed(user, "campaigns") or not allowed(user, "judges"):
             fail("forbidden", "Judge and campaign access are required.", 403)

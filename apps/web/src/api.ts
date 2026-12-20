@@ -26,6 +26,7 @@ export type Department = {
   category_slug: string;
 };
 export type User = {
+  semantic_mode?: boolean;
   id: string;
   full_name: string;
   email: string;

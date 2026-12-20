@@ -3,7 +3,10 @@ set -eu
 cd "$(dirname "$0")/.."
 timing=0
 actions=0
+semantic=0
 case "${1:-}" in
+    semantic-mock) [ "$#" -eq 1 ]; mode=mock; semantic=1 ;;
+    semantic-live) [ "$#" -eq 2 ] && [ "$2" = "--confirm-billing-disabled" ] || exit 2; mode=live; semantic=1 ;;
     actions-mock) [ "$#" -eq 1 ]; mode=mock; actions=1 ;;
     actions-live) [ "$#" -eq 2 ] && [ "$2" = "--confirm-billing-disabled" ] || exit 2; mode=live; actions=1 ;;
     mock)
@@ -12,7 +15,7 @@ case "${1:-}" in
         elif [ "$#" -ne 1 ]; then exit 2
         fi ;;
     live) [ "$#" -eq 2 ] && [ "$2" = "--confirm-billing-disabled" ] || exit 2; mode=live ;;
-    *) echo "Usage: $0 mock [--timing-fixtures] | actions-mock | actions-live --confirm-billing-disabled | live --confirm-billing-disabled"; exit 2 ;;
+    *) echo "Usage: $0 mock [--timing-fixtures] | semantic-mock | semantic-live --confirm-billing-disabled | actions-mock | actions-live --confirm-billing-disabled | live --confirm-billing-disabled"; exit 2 ;;
 esac
 project="atlas-gemini-demo-$(uuidgen | tr '[:upper:]' '[:lower:]')"
 export POSTGRES_USER=mist POSTGRES_DB=mist_gemini_demo POSTGRES_PASSWORD=fictionalDemoPostgres
@@ -24,6 +27,11 @@ if [ "$actions" = 1 ]; then
     # Keep browser automation on a distinct origin from live quota.
     if [ "$mode" = mock ]; then export API_PORT=15195 WEB_PORT=15194
     else export API_PORT=15197 WEB_PORT=15196
+    fi
+fi
+if [ "$semantic" = 1 ]; then
+    if [ "$mode" = mock ]; then export API_PORT=15211 WEB_PORT=15210
+    else export API_PORT=15213 WEB_PORT=15212
     fi
 fi
 for port in "$API_PORT" "$WEB_PORT"; do
@@ -54,7 +62,7 @@ docker volume create atlas-gemini-usage >/dev/null
 compose run --rm --use-aliases --service-ports \
     -v atlas-gemini-usage:/usage \
     -e MIST_GEMINI_DAILY -e MIST_GEMINI_RPM -e MIST_GEMINI_TPM \
-    -e "MIST_GEMINI_ACTIONS=$actions" -e "MIST_TIMING_FIXTURES=$timing" -e "MIST_GEMINI_DEMO=$mode" -e MIST_GEMINI_DISPOSABLE=1 api sh -ec '
+    -e "MIST_GEMINI_SEMANTIC=$semantic" -e "MIST_GEMINI_ACTIONS=$actions" -e "MIST_TIMING_FIXTURES=$timing" -e "MIST_GEMINI_DEMO=$mode" -e MIST_GEMINI_DISPOSABLE=1 api sh -ec '
     unset GEMINI_API_KEY
     if [ "$MIST_GEMINI_DEMO" = live ]; then
         restore() { stty echo </dev/tty; }

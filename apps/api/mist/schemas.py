@@ -20,6 +20,7 @@ class UserDepartmentView(BaseModel):
 
 
 class UserView(BaseModel):
+    semantic_mode: bool = False
     model_config = ConfigDict(from_attributes=True)
     id: UUID
     full_name: str
@@ -124,6 +125,9 @@ class FirstWaveCheck(FirstWaveIn):
 
 
 class AtlasQuestion(Input):
+    context_candidates: list[Literal["candidate_a", "candidate_b", "candidate_c"]] = Field(default_factory=list, max_length=3)
+    pending_clock: str | None = Field(default=None, max_length=48)
+    pending_morning: bool = Field(default=False, strict=True)
     owner_id: UUID | None = None
     context_competition: Literal["Short Film", "Business Venture"] | None = None
     event_year: int = Field(ge=2000, le=2200)

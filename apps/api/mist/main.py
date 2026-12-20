@@ -1,3 +1,4 @@
+import os
 import hashlib
 import logging
 import time
@@ -91,6 +92,9 @@ def session_profile(db, user):
     from .recovery import has_verified_recovery
 
     view = UserView.model_validate(user)
+    if os.getenv("MIST_GEMINI_SEMANTIC") == "1":
+        from . import atlas_gemini_demo
+        view.semantic_mode = bool(atlas_gemini_demo.mode(db))
     department = department_for(db, user)
     if department:
         view.department = UserDepartmentView.model_validate(department)

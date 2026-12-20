@@ -158,6 +158,10 @@ export function AtlasLauncher({user}: {user: User}) {
   </>;
 }
 
+const demoCandidates = new Map([
+  ["Sam Sample", "candidate_a"], ["Jo Sample", "candidate_b"], ["Rae Sample", "candidate_c"],
+]);
+
 function AtlasPanel({year, user, open, close, newChat}: {
   year: number | null; user: User; open: boolean; close: () => void; newChat: () => void;
 }) {
@@ -166,6 +170,7 @@ function AtlasPanel({year, user, open, close, newChat}: {
   const [answer, setAnswer] = useState<Awaited<ReturnType<typeof askWorkspace>>>();
   const [input, setInput] = useState("");
   const [result, setResult] = useState<Wave>();
+  const semantic = user.semantic_mode === true;
   const [planner, setPlanner] = useState<PlannerInfo>();
   const [error, setError] = useState<unknown>();
   const [busy, setBusy] = useState(false);
@@ -267,7 +272,8 @@ function AtlasPanel({year, user, open, close, newChat}: {
     setAnswer(undefined);
     setError(undefined);
     setInput("");
-    if (result && /^(yes|confirm|use it|yes please)[.!]?$/i.test(message)) {
+    const localConfirmation = !semantic || (waiting.length > 0 && chosen.length > 0 && (!timing || timing.status === "ready"));
+    if (result && localConfirmation && /^(yes|confirm|use it|yes please)[.!]?$/i.test(message)) {
       if (timing?.status === "late") acceptProposal();
       else if (chosen.length) setAnswer({text: "Review the recipients before opening the campaign."});
       else setAnswer({text: "Choose eligible recipients to continue."});
@@ -277,34 +283,41 @@ function AtlasPanel({year, user, open, close, newChat}: {
     pending.current = request;
     setBusy(true);
     try {
-      if (message.includes("[names]")) throw new Error("Replace [names] with the judges’ full names.");
-      const workspace = /\b(coverage|slots|approvals?|submissions?|review|rule\s*book)\b/i.test(message);
-      if (!isInvitationQuestion(message) && (workspace || (!result && !missing))) {
-        setResult(undefined);
-        setPlanner(undefined);
-        setMissing(undefined);
-        return setAnswer(await askWorkspace(message, user, year));
+      let turn = message;
+      if (!semantic) {
+        if (message.includes("[names]")) throw new Error("Replace [names] with the judges’ full names.");
+        const workspace = /\b(coverage|slots|approvals?|submissions?|review|rule\s*book)\b/i.test(message);
+        if (!isInvitationQuestion(message) && (workspace || (!result && !missing))) {
+          setResult(undefined);
+          setPlanner(undefined);
+          setMissing(undefined);
+          return setAnswer(await askWorkspace(message, user, year));
+        }
+        if (missing?.field === "competition" && /^(short film|business venture)$/i.test(message)) {
+          turn = /\bgroup projects\b/i.test(missing.original)
+            ? missing.original.replace(/\bgroup projects\b/i, message)
+            : missing.original.replace(/\bfirst[- ]waves?\b/i, match => message + " " + match);
+        } else if (missing?.field === "type" && /^first[- ]waves?$/i.test(message)) {
+          turn = missing.original.replace(/\bemails?\b/i, "first waves");
+        }
+        if (timing?.status === "ambiguous" && /^[ap]\.?m\.?$/i.test(message) && result?.requested_time) {
+          turn = result.requested_time.replace(/\d{1,2}(:\d{2})?/, value => value + message);
+        }
+        if (timing?.status === "needs_date" && result?.requested_time &&
+            /^(today|tomorrow|tmrw|(?:next )?(?:mon|tues|wednes|thurs|fri|satur|sun)day)[.!]?$/i.test(message)) {
+          const day = message.replace(/[.!]$/, "");
+          turn = `make it ${result.requested_time} ${day}`;
+        }
       }
       if (!invitations) throw new Error("Invitations require campaign access and the active 2027 tournament.");
-      let turn = message;
-      if (missing?.field === "competition" && /^(short film|business venture)$/i.test(message)) {
-        turn = /\bgroup projects\b/i.test(missing.original)
-          ? missing.original.replace(/\bgroup projects\b/i, message)
-          : missing.original.replace(/\bfirst[- ]waves?\b/i, match => message + " " + match);
-      } else if (missing?.field === "type" && /^first[- ]waves?$/i.test(message)) {
-        turn = missing.original.replace(/\bemails?\b/i, "first waves");
-      }
-      if (timing?.status === "ambiguous" && /^[ap]\.?m\.?$/i.test(message) && result?.requested_time) {
-        turn = result.requested_time.replace(/\d{1,2}(:\d{2})?/, value => value + message);
-      }
-      if (timing?.status === "needs_date" && result?.requested_time &&
-          /^(today|tomorrow|tmrw|(?:next )?(?:mon|tues|wednes|thurs|fri|satur|sun)day)[.!]?$/i.test(message)) {
-        const day = message.replace(/[.!]$/, "");
-        turn = `make it ${result.requested_time} ${day}`;
-      }
       type Reply = Wave | {unsupported: true} | {clarify_only: true} | {accept_proposal: true} | (TimeNote & {timing_only: true});
       const wave = await api<Reply & PlannerInfo>("/recruitment/ask", "POST", {
         question: turn, event_year: year, owner_id: user.id, context_competition: result?.competition,
+        ...(semantic && {
+          context_candidates: chosen.flatMap(person => demoCandidates.get(person.name) ?? []),
+          pending_clock: timing?.status === "ambiguous" || timing?.status === "needs_date" ? result?.requested_time : undefined,
+          pending_morning: timing?.status === "late",
+        }),
       }, request.signal);
       setMissing(undefined);
       setPlanner({outreach_planner: wave.outreach_planner, gemini_usage: wave.gemini_usage});
@@ -318,6 +331,7 @@ function AtlasPanel({year, user, open, close, newChat}: {
         return;
       }
       if ("unsupported" in wave) {
+        if (semantic) return setAnswer({text: "Please specify the competition or the fictional nominees for this first wave."});
         const known = message.match(/\b(short film|business venture)\b/ig) ?? [];
         if (/\b(follow[- ]?ups?|reminders?)\b/i.test(message)) {
           return setAnswer({text: "No approved template is available for that email type."});
@@ -365,7 +379,12 @@ function AtlasPanel({year, user, open, close, newChat}: {
     </header>
     <div className="atlas-columns">
       <section className="atlas-conversation" aria-label="Conversation">
-        {!question && <div className="atlas-prompts">
+        {semantic && <p id="atlas-demo-notice"><strong>Synthetic demo only.</strong> Use fictional names and details.
+          Your message may be sent to Gemini. Never enter personal or confidential information.</p>}
+        {semantic && !question && <button type="button" onClick={() => suggest("Let's send some Short Film first waves")}>
+          Prepare Short Film first-wave invites ↗
+        </button>}
+        {!semantic && !question && <div className="atlas-prompts">
           <h3>What are you working on?</h3>
           <button type="button" onClick={() => suggest("Judge coverage for Short Film?")}>Check Short Film judge coverage ↗</button>
           {invitations && <button type="button" onClick={() => suggest("First-wave emails to [names] for Short Film")}>Prepare Short Film first-wave invites ↗</button>}
@@ -409,7 +428,7 @@ function AtlasPanel({year, user, open, close, newChat}: {
           </>}
         </div>
         <form onSubmit={event => { event.preventDefault(); void ask(); }}>
-          <Field label="Ask about your workspace"><textarea ref={textbox} required rows={3} maxLength={2000} readOnly={busy}
+          <Field label="Ask about your workspace"><textarea ref={textbox} aria-describedby={semantic ? "atlas-demo-notice" : undefined} required rows={3} maxLength={2000} readOnly={busy}
             placeholder="Ask about judge coverage or outreach…"
             value={input} onChange={e => setInput(e.target.value)} /></Field>
           <div className="atlas-controls">

@@ -185,3 +185,11 @@ permitted edit before resolving the preview locally. A mismatched or invalid
 response uses local fallback. Other wording stays local. The mock replays
 fixture labels. A successful local preview alone does not establish a
 successful Gemini extraction. Check the planner notice for each turn.
+
+## Synthetic semantic Ask Atlas demo
+
+From the feature worktree run `sh scripts/atlas-gemini-demo.sh semantic-mock` for the offline stand-in at http://127.0.0.1:15210. Use the fictional chair login printed by the launcher. Open Ask Atlas. Ctrl-C removes the disposable database.
+
+For a separate optional model evaluation, verify billing is disabled on the dedicated project, then run `sh scripts/atlas-gemini-demo.sh semantic-live --confirm-billing-disabled`. Enter the key only at the hidden terminal prompt. Open http://127.0.0.1:15212 in a separate browser profile to isolate cookies. This mode shares the existing Atlas usage budget and makes at most one provider request per accepted turn. A 429 blocks more calls through the budget ledger. Local fallback and mock results do not measure model accuracy.
+
+Only use invented messages. In semantic mode the browser sends the turn to the local API without first parsing outreach intent. The server requires the disposable flag, sandbox account mode and mist_gemini_demo database. It limits each turn to 240 characters and 40 words, normalizes case and spacing, replaces known fictional names with aliases and rejects unknown vocabulary. This filter cannot guarantee confidentiality of information encoded with permitted words. Never use this mode for real data. The model sees the resulting wording, fictional competition and selected aliases, timing status, the static semantic-demo.md guide and an edit schema. No transcript, account identifiers, roster, template or prior clock is included. Atlas checks the returned edit locally. Ambiguous or unsupported edits may require a new turn. This is a single-edit preview experiment. It does not enable general production chat or send mail.
