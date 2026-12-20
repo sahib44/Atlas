@@ -13,15 +13,19 @@ export function useTournament(enabled = true) {
   const preferred = Number(localStorage.getItem(tournamentPreference));
   const year = [requested, preferred].find(value => years.includes(value)) ?? options.data?.default_year ?? null;
 
+  function rememberYear(value: number) {
+    localStorage.setItem(tournamentPreference, String(value));
+  }
+
   function selectYear(value: string) {
-    localStorage.setItem(tournamentPreference, value);
+    rememberYear(Number(value));
     const next = new URLSearchParams(params);
     next.set("event_year", value);
     for (const key of ["page", "competition_id", "candidate", "profile", "add"]) next.delete(key);
     setParams(next);
   }
 
-  return { year, years, selectYear, isPending: options.isPending, error: options.error };
+  return { year, years, selectYear, rememberYear, isPending: options.isPending, error: options.error };
 }
 
 export function tournamentPath(path: string, year: number | null) {

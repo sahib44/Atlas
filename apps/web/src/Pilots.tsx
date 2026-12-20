@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { FileText, Mail, Plus, Trash2, Upload, Users } from "lucide-react";
 import { useAction, useData, Page, Row, can, date, label } from "./api";
 import { useUser } from "./App";
@@ -105,11 +105,14 @@ export function CompetitionCategory() {
             body.set("category_slug", category);
             try {
               const result = await action.mutateAsync({ path: "/competitions", body });
-              navigate(`/competitions/${category}/${result.id}`);
+              // A later pilot changes the API default year. Keep the organizer's
+              // list scoped to the tournament from which they opened the form.
+              if (tournament.year !== null) tournament.rememberYear(tournament.year);
+              navigate(`/competitions/${category}/${result.id}`, {state: {fromYear: tournament.year}});
             } catch {}
           }}>
             <Field label="Competition name"><input name="name" required maxLength={200} /></Field>
-            <Field label="Event year"><input name="event_year" type="number" min="2000" max="2200" required /></Field>
+            <Field label="Event year"><input name="event_year" defaultValue={tournament.year ?? ""} type="number" min="2000" max="2200" required /></Field>
             <Field label="Rules (optional PDF or DOCX)"><input name="rules" type="file" accept=".pdf,.docx" /></Field>
             <Field label="Procedures (optional PDF or DOCX)"><input name="procedures" type="file" accept=".pdf,.docx" /></Field>
             <details className="pilot-existing">
@@ -140,6 +143,7 @@ export function PilotDetail() {
 
 function PilotWorkspace({ id }: { id: string }) {
   const user = useUser();
+  const fromYear = useLocation().state?.fromYear;
   const pilot = useData<CompetitionDetail>(`/competitions/${id}`);
   const action = useAction();
   const navigate = useNavigate();
@@ -178,9 +182,12 @@ function PilotWorkspace({ id }: { id: string }) {
       setDeclineDraft(null);
     } catch {}
   }
+  const listYear = Number.isInteger(fromYear) ? fromYear : details.event_year;
   return (
     <>
-      <Back to={tournamentPath(`/competitions/${details.category_slug}`, details.event_year)}>Competitions</Back>
+      <Back to={tournamentPath(`/competitions/${details.category_slug}`, listYear)}>
+        {listYear === details.event_year ? "Competitions" : `Competitions · ${listYear}`}
+      </Back>
       <Heading eyebrow={details.is_pilot ? `PILOT · ${details.event_year}` : `COMPETITION · ${details.event_year}`} title={details.name}>
         {active && <Link className="button primary" to={`/recruitment?event_year=${details.event_year}&competition_id=${id}&add=1`}><Plus size={16} /> Add judge</Link>}
         {details.is_pilot && can(user, "delete") && <button className="pilot-delete" onClick={() => setDeleteStep(1)}><Trash2 size={16} /> Delete pilot</button>}

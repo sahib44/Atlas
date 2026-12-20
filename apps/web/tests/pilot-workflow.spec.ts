@@ -16,7 +16,7 @@ test("pilot folder tracks judge responses and creates separate sandbox messages"
   await expect(page.getByRole("link", { name: /3D Art/ })).toBeVisible();
   await page.getByRole("button", { name: "Add pilot competition" }).click();
   await expect(page.getByLabel("Competition name")).toHaveValue("");
-  await expect(page.getByLabel("Event year")).toHaveValue("");
+  await expect(page.getByLabel("Event year")).toHaveValue("2027");
   await page.getByLabel("Competition name").fill(title);
   await page.getByLabel("Event year").fill("2027");
   await page.getByRole("button", { name: "Create pilot" }).click();
