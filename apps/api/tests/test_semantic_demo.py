@@ -176,3 +176,42 @@ def test_group_edit_resolves_only_locally(client, semantic):
     # The shared provider fixture also seeds Lila, who has no provider alias.
     assert sorted(row["name"] for row in result["matched"]) == ["Jo Sample", "Lila Sample", "Sam Sample"]
     sent(semantic)
+
+
+@pytest.mark.parametrize("now_hour, expected", [(12, "ready"), (16, "past")])
+def test_conversational_day_completes_pending_clock(client, semantic, monkeypatch, now_hour, expected):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from mist import semantic_demo
+
+    monkeypatch.setattr(semantic_demo, "eastern_now", lambda: datetime(
+        2027, 7, 20, now_hour, tzinfo=ZoneInfo("America/New_York")))
+    before = outreach_state()
+    body = dict(event_year=2027, context_competition="Short Film",
+                context_candidates=["candidate_b", "candidate_a"])
+    respond(semantic, "change_time", time="4pm")
+    first = ok(client.post("/api/recruitment/ask", json={**body, "question": "alright how about like 4pm?"}))
+    assert first["timing_only"] and first["timing"]["status"] == "needs_date"
+    respond(semantic, "change_time", time="today")
+    second = ok(client.post("/api/recruitment/ask", json={
+        **body, "question": "lets do that for today please", "pending_clock": first["requested_time"]}))
+    assert second["requested_time"] == "4pm today" and second["timing"]["status"] == expected
+    if expected == "ready":
+        assert second["timing"]["label"] == "4:00 p.m. ET"
+    assert second["timing_only"] and "matched" not in second and "competition" not in second
+    assert outreach_state() == before
+
+
+@pytest.mark.parametrize(("prior", "question", "fragment", "expected"), [
+    ("4pm today", "lets do tomorrow instead", "tomorrow", "4pm tomorrow"),
+    ("4pm tomorrow", "actually how about 2pm?", "2pm", "2pm tomorrow"),
+    ("4pm tomorrow", "actually 3pm friday", "3pm friday", "3pm friday"),
+    ("4pm", "lets do that for tomorrow please", "today", None),
+])
+def test_time_corrections_are_scoped(client, semantic, prior, question, fragment, expected):
+    respond(semantic, "change_time", time=fragment)
+    result = ok(client.post("/api/recruitment/ask", json={
+        "event_year": 2027, "question": question, "context_competition": "Short Film",
+        "context_candidates": ["candidate_b", "candidate_a"], "pending_clock": prior}))
+    assert result.get("requested_time") == expected
+    assert result.get("timing_only") if expected else result.get("clarify_only")

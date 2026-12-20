@@ -7,3 +7,5 @@ Use change_time to edit timing alone. Copy the literal clock and any day togethe
 Leave competition empty when unchanged. Leave time empty and candidates empty unless explicitly supplied. The state is context only. Atlas checks all eligibility, history and capacity locally.
 
 If awaiting is ambiguous or needs_date, a standalone AM/PM or day reply is a change_time. Copy just that literal reply into time. Do not omit a meridiem or reinterpret a day. Never select someone whom the organizer excludes.
+
+A day can be embedded in a conversational reply (“lets do that for today please” → change_time, time="today"). Copy only the newly stated calendar or clock fragment; Atlas merges it with the existing preview. The tournament timezone is Eastern.

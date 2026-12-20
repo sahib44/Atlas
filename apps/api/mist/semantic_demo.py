@@ -1,4 +1,7 @@
 """Synthetic-only model-first edits. Only the lexical projection crosses the boundary."""
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 import http.client
 import json
 import re
@@ -39,7 +42,23 @@ def payload(text, data):
 
 
 def clock_note(value, comp):
-    return apply_patch({"action": "time", "time": value}, "", comp)
+    result = apply_patch({"action": "time", "time": value}, "", comp)
+    if re.search(r"\btoday\b", value) and result.get("timing", {}).get("status") == "ready":
+        wall = datetime.strptime(result["timing"]["label"].replace(".", ""), "%I:%M %p ET").time()
+        if wall <= eastern_now().time():
+            result["timing"] = {"status": "past"}
+    return result
+
+
+def eastern_now():
+    return datetime.now(ZoneInfo("America/New_York"))
+
+
+def fields(value):
+    """Split a validated preview note into independently editable day and clock."""
+    day = re.search(rf"\b{DAY}\b", value)
+    clock = re.search(rf"\b{CLOCK}", value)
+    return day[0] if day else "", clock[0] if clock else ""
 
 
 def local_edit(text, data):
@@ -59,7 +78,9 @@ def local_edit(text, data):
         action = "confirm_proposed_time"
     else:
         clock = re.search(rf"\b{CLOCK}(?: (?:{DAY}|tonight))?", text)
-        value = clock[0] if clock else text.rstrip("?!") if data.pending_clock else ""
+        day = re.search(rf"\b{DAY}\b", text)
+        value = (text[min(day.start(), clock.start()):max(day.end(), clock.end())] if day and clock
+                 else clock[0] if clock else day[0] if day else text.rstrip("?!") if data.pending_clock else "")
         action = "change_time" if value else "clarify"
     return Edit(action=action, competition=comp[0].title() if comp else "", candidates=ids, time=value)
 
@@ -90,12 +111,9 @@ def validate(edit, text, data):
         if not data.context_competition or ids or group or mentioned or not when:
             return CLARIFY
         prior = data.pending_clock
-        if prior and TIME.fullmatch(prior) and when == text.rstrip("?!"):
-            status = clock_note(prior, comp)["timing"]["status"]
-            if status == "ambiguous" and re.fullmatch(r"[ap]\.?m\.?", when):
+        if prior and TIME.fullmatch(prior) and re.fullmatch(r"[ap]\.?m\.?", when) and when == text.rstrip("?!"):
+            if clock_note(prior, comp)["timing"]["status"] == "ambiguous":
                 return clock_note(re.sub(r"\d{1,2}(?::\d{2})?", lambda m: m[0] + when, prior), comp)
-            if status == "needs_date" and re.fullmatch(DAY, when):
-                return clock_note(f"{prior} {when}", comp)
         markers = r"(?<![a-z])[ap]\.?m\.?(?![a-z])|\b(?:morning|afternoon|evening|night|tmr)\b"
         if (re.findall(markers, text) != re.findall(markers, when)
                 or not re.search(rf"(?<!\w){re.escape(when)}(?!\w)", text)
@@ -107,7 +125,14 @@ def validate(edit, text, data):
             return apply_patch(patch, text, comp) if patch else CLARIFY
         if not TIME.fullmatch(when):
             return CLARIFY
-        return apply_patch({"action": "time", "time": when}, text, comp)
+        if prior and TIME.fullmatch(prior):
+            old_day, old_clock = fields(prior)
+            day, clock = fields(when)
+            if not day and old_day:
+                when = f"{when} {old_day}"
+            elif not clock and old_clock:
+                when = f"{old_clock} {when}"
+        return clock_note(when, comp)
     if edit.time or re.search(rf"\d|\b(?:{DAY}|tonight)\b", text):
         return CLARIFY
     if edit.action == "approved_group" and group and not ids:

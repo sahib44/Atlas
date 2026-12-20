@@ -58,8 +58,8 @@ export function isInvitationQuestion(input: string) {
 }
 
 type Timing = { status: "ready"; label: string } | { status: "late"; proposal: string } |
-  { status: "ambiguous" | "unclear" | "needs_date" };
-type TimeNote = { requested_time: string | null; timing: Timing | null };
+  { status: "ambiguous" | "unclear" | "needs_date" | "past" };
+type TimeNote = { raw_clock?: string | null; requested_time: string | null; timing: Timing | null };
 type Contact = {judge_id: string; name: string; status: string; unanswered: boolean; age_days: number | null};
 
 function sentAge(days: number | null) {
@@ -132,9 +132,10 @@ export function initialSelection(wave: Pick<Wave, "matched" | "available_slots">
 
 function timeNote(note: TimeNote): TimeNote {
   const {timing, requested_time} = note;
-  if (timing?.status !== "ready" || !requested_time) return {timing, requested_time};
-  const label = /\bET\b/i.test(requested_time) ? requested_time : `${requested_time} (${timing.label})`;
-  return {timing, requested_time: label};
+  const raw_clock = note.raw_clock ?? requested_time;
+  const label = timing?.status === "ready" && raw_clock && !/\bET\b/i.test(raw_clock)
+    ? `${raw_clock} (${timing.label})` : requested_time;
+  return {timing, requested_time: label, raw_clock};
 }
 
 export function AtlasLauncher({user}: {user: User}) {
@@ -217,7 +218,7 @@ function AtlasPanel({year, user, open, close, newChat}: {
 
   function acceptProposal() {
     if (!result || timing?.status !== "late") return;
-    setResult({...result, timing: null, requested_time: timing.proposal});
+    setResult({...result, timing: null, raw_clock: null, requested_time: timing.proposal});
     setError(undefined);
   }
 
@@ -315,7 +316,7 @@ function AtlasPanel({year, user, open, close, newChat}: {
         question: turn, event_year: year, owner_id: user.id, context_competition: result?.competition,
         ...(semantic && {
           context_candidates: chosen.flatMap(person => demoCandidates.get(person.name) ?? []),
-          pending_clock: timing?.status === "ambiguous" || timing?.status === "needs_date" ? result?.requested_time : undefined,
+          pending_clock: timing ? (result?.raw_clock ?? result?.requested_time) : undefined,
           pending_morning: timing?.status === "late",
         }),
       }, request.signal);
@@ -421,7 +422,8 @@ function AtlasPanel({year, user, open, close, newChat}: {
             <p>Choose up to {result.available_slots} from the list.</p>}
           {timing?.status === "ambiguous" && <p>Did you mean AM or PM?</p>}
           {timing?.status === "needs_date" && <p>Which day should I use for that time? Nothing has been scheduled.</p>}
-          {timing?.status === "unclear" && <p>What time do you mean? Use Eastern time.</p>}
+          {timing?.status === "past" && <p>That time has already passed today. Which other day or time works?</p>}
+          {timing?.status === "unclear" && <p>What time should I use for this preview?</p>}
           {timing?.status === "late" && <>
             <p>That’s past the 5 p.m. ET cutoff. Use {timing.proposal} instead? Nothing has been scheduled.</p>
             <button type="button" disabled={busy} onClick={acceptProposal}>Use tomorrow at 8 a.m. ET</button>
