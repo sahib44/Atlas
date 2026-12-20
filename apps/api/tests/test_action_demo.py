@@ -111,3 +111,36 @@ def test_local_clock_needs_day_and_never_calls_provider(client, actions):
     assert ask(client, "3pm")["timing"]["status"] == "needs_date"
     assert ask(client, "7am tomorrow")["timing"]["status"] == "unclear"
     actions.assert_not_called()
+
+
+@pytest.mark.parametrize(("question", "action"), [
+    ("current approved nominations", "approved_group"),
+    ("8 AM is fine", "confirm_proposed_time"),
+])
+def test_argument_free_actions(client, actions, question, action):
+    reply(actions, json.dumps({"action": action}))
+    assert ask(client, question)["outreach_planner"] == "live"
+    body = json.loads(actions.return_value.request.call_args.kwargs["body"])
+    schema = body["generationConfig"]["responseJsonSchema"]
+    assert schema["required"] == ["action"]
+    assert "" in schema["properties"]["value"]["enum"]
+    assert f'{{"action":"{action}","value":""}}' in body["systemInstruction"]["parts"][0]["text"]
+    reply(actions, json.dumps({"action": action, "value": "Business Venture"}))
+    result = ask(client, question)
+    assert result["outreach_planner"] == "fallback"
+    assert result.get("competition") != "Business Venture"
+
+
+def test_casual_timing_is_local_and_preserves_scope(client, actions):
+    before = outreach_state()
+    for question in ("nah make it 9pm tonight", "make it 9 PM tonight", "Nah, make it 7:15 p.m. tonight"):
+        edit = ask(client, question)
+        assert edit["timing_only"] and edit["timing"]["status"] == "late"
+        assert "tomorrow at 8 a.m. ET" in edit["timing"]["proposal"]
+        assert "matched" not in edit
+    assert ask(client, "yeah 8 am works") == {"accept_proposal": True}
+    for question in ("make it 9 tonight", "make it 8 AM tonight", "don't make it 9pm tonight",
+                     "yeah 8 am works or 9pm"):
+        assert ask(client, question) == {"clarify_only": True}
+    actions.assert_not_called()
+    assert outreach_state() == before

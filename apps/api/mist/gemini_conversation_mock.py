@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 from . import timing_fixtures
-from .atlas_parser import Invitation, DAY, TIME, TARGET, recipients, timing_advice
+from .atlas_parser import Invitation, CLOCK, DAY, TIME, TARGET, recipients, timing_advice
 
 Competition = Literal["Short Film", "Business Venture"]
 
@@ -36,17 +36,26 @@ def mock_interpret(text, context):
     text = " ".join(text.split()).rstrip("?!")
     if re.search(r"\b(?:not|never|don't|don’t|except|or|bypass|override)\b", text, re.I):
         return {"action": "clarify"}
-    if re.fullmatch(r"(?:yes,? )?8 ?a\.?m\.?(?: is fine| works(?: for me)?)?\.?", text, re.I):
+    if re.fullmatch(r"(?:(?:yes|yeah),? )?8 ?a\.?m\.?(?: is fine| works(?: for me)?)?\.?", text, re.I):
         # An explicit alternative time uses the timing path, not proposal acceptance.
-        if re.search(r"^(?:yes)|works|fine", text, re.I):
+        if re.search(r"^(?:yes|yeah)|works|fine", text, re.I):
             return {"action": "accept_proposal"}
     switch = re.fullmatch(rf"switch to ({TARGET.pattern})\.?", text, re.I)
     if context and switch:
         return {"action": "outreach", "competition": switch[1].title(), "audience": "missing"}
     time = re.fullmatch(
-        r"(?:actually,? )?(?:can we schedule (?:it|that) for |schedule (?:it |that )?for |make it )"
+        r"(?:(?:actually|nah),? )?(?:can we schedule (?:it|that) for |schedule (?:it |that )?for |make it )"
         r"(.+?)(?: instead)?\.?", text, re.I,
     )
+    if time and context:
+        tonight = re.fullmatch(rf"({CLOCK}) tonight", time[1], re.I)
+        if tonight:
+            # Only explicit evening edits can mean tonight. Never turn a bare
+            # hour into a morning preview or silently move it to another day.
+            clock = tonight[1]
+            if not re.search(r"p\.?m\.?$", clock, re.I) or timing_advice(clock)["status"] != "late":
+                return {"action": "clarify"}
+            return {"action": "time", "time": f"{clock} today"}
     if time and TIME.fullmatch(time[1]):
         return {"action": "time", "time": time[1]}
     opening = re.fullmatch(r"(?:could we |can we |let['’]s )?(?:put together|prep) (?:a )?first[- ]wave for (.+?) (?:for|in) (short film|business venture)\.?", text, re.I)

@@ -14,7 +14,7 @@ class Action(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     action: Literal["first_wave", "change_time", "confirm_proposed_time",
                     "change_competition", "approved_group", "clarify"]
-    value: str
+    value: Literal["", "Short Film", "Business Venture", "10 tomorrow", "9 pm", "3pm", "3 pm"] = ""
 
 
 # Local lookup only. Each row supplies an independent synthetic utterance and
@@ -40,8 +40,10 @@ def payload(prompt):
         "systemInstruction": {"parts": [{"text": (
             "Classify one fictional invitation preview edit. For first_wave or change_competition "
             "copy the competition into value. For change_time copy only the literal time and day. "
-            "For an affirmative reply use confirm_proposed_time. For approved nominees use "
-            "approved_group. For negation or alternatives clarify. Otherwise value is empty."
+            'For a request to use approved nominees return {"action":"approved_group","value":""}. '
+            'For acceptance of the proposed time return {"action":"confirm_proposed_time","value":""}. '
+            'For negation or alternatives return {"action":"clarify","value":""}. '
+            'These three actions take no argument. Never copy an audience or proposed time into value.'
         )}]},
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": {"responseMimeType": "application/json", "responseJsonSchema": Action.model_json_schema(),

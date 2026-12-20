@@ -104,3 +104,26 @@ test("a delivered first wave shows history without offering a duplicate", async 
   await expect(panel).toContainText("No approved template is available for that email type.");
   expect(writes).toEqual([endpoint, endpoint]);
 });
+
+test("casual evening edits keep Jo and only confirm a pending proposal", async ({page}) => {
+  const {panel, preview, ask, writes} = await launch(page);
+  await ask("Invite Sam Sample for Short Film");
+  await ask("Actually, just Jo Sample");
+  const open = preview.getByRole("button", {name: "Open campaign"});
+  await ask("yeah 8 am works");
+  await expect(panel).toContainText("no proposed time to confirm");
+  await expect(preview).not.toContainText("Requested timing");
+  for (const edit of ["nah make it 9pm tonight", "make it 9 PM tonight"]) {
+    expect((await ask(edit)).timing.status).toBe("late");
+    await expect(open).toBeDisabled();
+    await expect(panel.getByRole("button", {name: "Use tomorrow at 8 a.m. ET"})).toBeVisible();
+    await expect(preview).not.toContainText("Requested timing");
+    await ask("yeah 8 am works");
+    await expect(preview).toContainText(/Requested timing.*tomorrow at 8 a\.m\. ET/);
+    await expect(preview).toContainText("Nothing has been scheduled");
+    await expect(preview.getByRole("checkbox")).toHaveCount(1);
+    await expect(preview.getByRole("checkbox", {name: "Jo Sample"})).toBeChecked();
+    await expect(open).toBeEnabled();
+  }
+  expect(writes).toEqual(Array(7).fill(endpoint));
+});
