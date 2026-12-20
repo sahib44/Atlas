@@ -1,5 +1,5 @@
 import { AtlasLauncher, WaveTransfer } from "./FirstWave";
-import { createContext, useContext, useState, useEffect, useRef, lazy, Suspense } from "react";
+import { createContext, useContext, useState, useEffect, useId, useLayoutEffect, useRef, lazy, Suspense } from "react";
 import {
   Routes,
   Route,
@@ -30,13 +30,14 @@ import {
   LoaderCircle,
   UserCog,
   SquareCheck,
+  X,
 } from "lucide-react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { SessionScope, api, sessionQueryKey, useSession, useData, useAction, User, Page, can, accountRoleLabel, type AccountMode } from "./api";
 import { useQueryClient } from "@tanstack/react-query";
-import { ErrorBox, Loading, HistoryBack, Modal } from "./ui";
+import { ErrorBox, Loading, HistoryBack } from "./ui";
 import { Dashboard, AuditPage } from "./Overview";
 import { Approvals, approvalWorkspace } from "./Approvals";
 import { JudgeConversation, Notifications } from "./Inbox";
@@ -343,6 +344,61 @@ function WorkspaceAccount({ user, onSignOut, onOpenProfile }: { user: User; onSi
     </button>
   </div>;
 }
+function NavigationDrawer({ user, theme, onClose, onNavigate, onSignOut }: {
+  user: User; theme: Theme; onClose: () => void; onNavigate: () => void; onSignOut: () => void;
+}) {
+  const drawer = useRef<HTMLDialogElement>(null);
+  const exiting = useRef<Animation | null>(null);
+  const backdropDown = useRef(false);
+  const titleId = useId();
+  useLayoutEffect(() => {
+    const dialog = drawer.current;
+    dialog?.showModal();
+    return () => {
+      exiting.current?.cancel();
+      dialog?.close();
+    };
+  }, []);
+  const dismiss = () => {
+    const dialog = drawer.current;
+    if (!dialog || exiting.current) return;
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches || typeof dialog.animate !== "function") {
+      onClose();
+      return;
+    }
+    // Continue smoothly from the current position even if dismissed on the way in.
+    const from = getComputedStyle(dialog).transform;
+    dialog.dataset.exiting = "true";
+    const slide = dialog.animate(
+      [{transform: from === "none" ? "translateX(0)" : from}, {transform: "translateX(-101%)"}],
+      {duration: 280, easing: "cubic-bezier(.2,.72,.2,1)", fill: "forwards"},
+    );
+    exiting.current = slide;
+    void slide.finished.then(onClose, () => {});
+  };
+  return <dialog ref={drawer} className="navigation-drawer" aria-labelledby={titleId}
+    onCancel={event => { event.preventDefault(); dismiss(); }}
+    onPointerDown={event => {
+      backdropDown.current = event.target === event.currentTarget;
+    }}
+    onClick={event => {
+      if (event.target === event.currentTarget && backdropDown.current) {
+        const {left, right, top, bottom} = event.currentTarget.getBoundingClientRect();
+        if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) dismiss();
+      }
+      backdropDown.current = false;
+    }}>
+    <header>
+      <h2 id={titleId}><span className="drawer-brand">
+        <AtlasBrand theme={theme} variant="horizontal-compact" alt="MIST Atlas" />
+      </span></h2>
+      <button type="button" aria-label="Close navigation" onClick={dismiss}><X size={18} aria-hidden="true" /></button>
+    </header>
+    <WorkspaceNavigation user={user} onNavigate={onNavigate} />
+    <WorkspaceAccount user={user} onSignOut={onSignOut} onOpenProfile={onNavigate} />
+  </dialog>;
+}
+
 function AccessRestricted() {
   return <div className="empty">
     <h1>Access restricted</h1>
@@ -486,15 +542,8 @@ export default function App() {
           <WorkspaceNavigation user={user} />
           <WorkspaceAccount user={user} onSignOut={signOut} />
         </aside>
-        {menu && <Modal
-          title={<span className="drawer-brand"><AtlasBrand theme={theme} variant="horizontal-compact" alt="MIST Atlas" /></span>}
-          closeLabel="Close navigation"
-          className="navigation-drawer"
-          onClose={closeNavigation}
-        >
-          <WorkspaceNavigation user={user} onNavigate={() => setMenu(false)} />
-          <WorkspaceAccount user={user} onSignOut={signOut} onOpenProfile={() => setMenu(false)} />
-        </Modal>}
+        {menu && <NavigationDrawer user={user} theme={theme} onClose={closeNavigation}
+          onNavigate={() => setMenu(false)} onSignOut={signOut} />}
         <div className={`main-shell${judgeWorkspace ? " judge-app" : ""}${ticketWorkspace ? " tickets-app" : ""}`}>
           <header className="topbar">
             <button

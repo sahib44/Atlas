@@ -1,4 +1,5 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Minus } from "lucide-react";
 import { useTournament } from "./CompetitionCoverage";
@@ -80,6 +81,8 @@ type GeminiUsage = {
   reset_at: string | null; reason: keyof typeof fallbackReasons | null;
 };
 
+type PendingFirstWave = {audience: "approved" | "named" | "unspecified"; candidates: string[]; time: string};
+
 type PlannerInfo = Pick<Wave, "outreach_planner" | "gemini_usage">;
 
 function PlannerStatus({wave}: {wave: PlannerInfo}) {
@@ -107,7 +110,7 @@ export type Wave = TimeNote & {
   excluded_count: number; confirmed_count: number; reserved_count: number; available_slots: number;
   outstanding_invitations?: Contact[];
   contacted_recipients?: Contact[];
-  needs_audience: boolean; continuation: boolean;
+  needs_audience: boolean; continuation: boolean; fresh_intent?: true;
   outreach_planner?: "mock" | "live" | "fallback";
 };
 
@@ -138,28 +141,104 @@ function timeNote(note: TimeNote): TimeNote {
   return {timing, requested_time: label, raw_clock};
 }
 
+type AtlasStarOrigin = { x: number; y: number; size: number };
+type AtlasGlassFrame = {
+  top: string; left: string; width: string; height: string; borderRadius: string;
+  boxShadow: string; borderColor: string; borderTopColor: string; backdropFilter: string;
+};
+type AtlasLaunchOrigin = {
+  direction: "open" | "close"; stars: AtlasStarOrigin[]; frame: AtlasGlassFrame; paint: string; ink: string; labelOpacity: number;
+};
+function glassFrame(element: Element, style: CSSStyleDeclaration): AtlasGlassFrame {
+  const {left, top, width, height} = element.getBoundingClientRect();
+  return {
+    left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px`,
+    borderRadius: `${Math.min(parseFloat(style.borderTopLeftRadius), width / 2, height / 2)}px`,
+    boxShadow: style.boxShadow, borderColor: style.borderColor, borderTopColor: style.borderTopColor,
+    backdropFilter: style.backdropFilter === "none" ? "blur(0px) saturate(100%)" : style.backdropFilter,
+  };
+}
+const atlasStars = [
+  {x: 7, y: 16, r: 4}, {x: 15, y: 8, r: 5}, {x: 21, y: 19, r: 3},
+];
+function starCenter(element: Element): AtlasStarOrigin {
+  const {x, y, width, height} = element.getBoundingClientRect();
+  return {x: x + width / 2, y: y + height / 2, size: width / Math.SQRT2};
+}
+
+const atlasMotion = "(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)";
+function readLauncher(button: HTMLButtonElement, direction: AtlasLaunchOrigin["direction"]): AtlasLaunchOrigin {
+  const style = getComputedStyle(button);
+  const label = button.querySelector(".atlas-launcher-label");
+  return {
+    direction, stars: Array.from(button.querySelectorAll(".atlas-star"), starCenter),
+    frame: glassFrame(button, style), paint: style.background, ink: style.color,
+    labelOpacity: label ? Number(getComputedStyle(label).opacity) : 0,
+  };
+}
+
 export function AtlasLauncher({user}: {user: User}) {
   const launcher = useRef<HTMLButtonElement>(null);
   const [asking, setAsking] = useState(false);
   const [chat, setChat] = useState(0);
+  const [origins, setOrigins] = useState<AtlasLaunchOrigin | null>(null);
+  const [returnedFocus, setReturnedFocus] = useState(false);
+  const finishClose = useCallback(() => {
+    setOrigins(null);
+    setReturnedFocus(true);
+    setAsking(false);
+  }, []);
+  useLayoutEffect(() => {
+    if (!asking && returnedFocus) launcher.current?.focus({preventScroll: true});
+  }, [asking, returnedFocus]);
+  const requestClose = (dialog: HTMLDialogElement) => {
+    if (origins?.direction === "close") return;
+    const target = launcher.current;
+    // An interruption or unsupported input mode closes directly without flashing the open box.
+    if (!target || !matchMedia(atlasMotion).matches || dialog.dataset.glassFlight) {
+      finishClose();
+      return;
+    }
+    target.dataset.measureCompact = "true";
+    target.hidden = false;
+    try {
+      setOrigins(readLauncher(target, "close"));
+    } finally {
+      target.hidden = true;
+      delete target.dataset.measureCompact;
+    }
+  };
   // Resolve the initial scope before opening. A real tournament change still resets the panel.
   const {year, isPending} = useTournament();
   return <>
-    <button ref={launcher} type="button" className="primary atlas-launcher" aria-label="Ask Atlas"
+    <button ref={launcher} type="button" className="atlas-launcher" aria-label="Ask Atlas"
       disabled={isPending} aria-busy={isPending} title={isPending ? "Loading tournament…" : "Ask Atlas"}
-      aria-haspopup="dialog" aria-expanded={asking} onClick={() => setAsking(open => !open)}>
-      <svg className="atlas-constellation" viewBox="0 0 28 28" width="28" height="28" fill="none" aria-hidden="true">
-        <path d="M8 17l8-8 6 11" stroke="currentColor" opacity=".45" />
-        <path d="m8 13 4 4-4 4-4-4 4-4Zm8-9 5 5-5 5-5-5 5-5Zm6 13 3 3-3 3-3-3 3-3Z"
+      aria-haspopup="dialog" aria-expanded={asking} hidden={asking}
+      data-returned-focus={returnedFocus || undefined}
+      onBlur={() => setReturnedFocus(false)} onPointerEnter={() => setReturnedFocus(false)}
+      onClick={event => {
+        setOrigins(matchMedia(atlasMotion).matches ? readLauncher(event.currentTarget, "open") : null);
+        setReturnedFocus(false);
+        setAsking(true);
+      }}>
+      <svg className="atlas-constellation" viewBox="0 0 162 46" fill="none" aria-hidden="true">
+        <path className="atlas-constellation-origin" d="m128 26 8-8 6 11" stroke="currentColor" />
+        <path className="atlas-constellation-network" pathLength="1"
+          d="m3 32 20-4 15-16 28 22 20-18 26-4 14 22 22-10 12-14M23 28l43 6 46-22 36 12"
+          stroke="currentColor" strokeWidth=".9" />
+        <path className="atlas-constellation-points"
+          d="m3 30 2 2-2 2-2-2 2-2Zm35-20 2 2-2 2-2-2 2-2Zm28 22 2 2-2 2-2-2 2-2Zm20-18 2 2-2 2-2-2 2-2Zm40 18 2 2-2 2-2-2 2-2Zm34-24 2 2-2 2-2-2 2-2Z"
           fill="currentColor" />
+        <path className="atlas-star atlas-star-one" d="m128 22 4 4-4 4-4-4 4-4Z" fill="currentColor" />
+        <path className="atlas-star atlas-star-two" d="m136 13 5 5-5 5-5-5 5-5Z" fill="currentColor" />
+        <path className="atlas-star atlas-star-three" d="m142 26 3 3-3 3-3-3 3-3Z" fill="currentColor" />
       </svg>
+      <span className="atlas-launcher-label" aria-hidden="true">Ask Atlas?</span>
     </button>
     {/* The authenticated SessionScope remounts on identity or permission changes. */}
-    <AtlasPanel key={`${year}:${chat}`} user={user} year={year} open={asking}
-      newChat={() => setChat(n => n + 1)} close={() => {
-        setAsking(false);
-        requestAnimationFrame(() => launcher.current?.focus());
-      }} />
+    <AtlasPanel key={`${year}:${chat}`} user={user} year={year} open={asking} origins={origins}
+      newChat={() => { setOrigins(null); setChat(n => n + 1); }}
+      close={finishClose} requestClose={requestClose} />
   </>;
 }
 
@@ -167,8 +246,8 @@ const demoCandidates = new Map([
   ["Sam Sample", "candidate_a"], ["Jo Sample", "candidate_b"], ["Rae Sample", "candidate_c"],
 ]);
 
-function AtlasPanel({year, user, open, close, newChat}: {
-  year: number | null; user: User; open: boolean; close: () => void; newChat: () => void;
+function AtlasPanel({year, user, open, origins, close, requestClose, newChat}: {
+  year: number | null; user: User; open: boolean; origins: AtlasLaunchOrigin | null; close: () => void; requestClose: (dialog: HTMLDialogElement) => void; newChat: () => void;
 }) {
   const {pathname, key: routeKey} = useLocation();
   const navigate = useNavigate();
@@ -182,6 +261,74 @@ function AtlasPanel({year, user, open, close, newChat}: {
   const [busy, setBusy] = useState(false);
   const template = result && invitation(result.competition, result.event_year);
   const textbox = useRef<HTMLTextAreaElement>(null);
+  const headerConstellation = useRef<SVGSVGElement>(null);
+  const travel = useRef<HTMLSpanElement>(null);
+  const flight = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const header = headerConstellation.current;
+    const dialog = header?.closest("dialog");
+    const layers = travel.current;
+    const glass = flight.current;
+    if (!open || !origins || !header || !dialog || !layers || !glass) return;
+
+    const style = getComputedStyle(dialog);
+    const closing = origins.direction === "close";
+    const workspace = glassFrame(dialog, style);
+    const sourceSurface = glass.querySelector<HTMLElement>(".atlas-flight-source")!;
+    const targetSurface = glass.querySelector<HTMLElement>(".atlas-flight-target")!;
+    const label = glass.querySelector<HTMLElement>(".atlas-flight-label")!;
+    const landing = Array.from(header.querySelectorAll(".atlas-header-star"), starCenter);
+    const [time, ...curve] = style.getPropertyValue("--atlas-extend-motion").trim().split(" ");
+    const duration = (parseFloat(time) * (time.endsWith("ms") ? 1 : 1000)) || 560;
+    const easing = curve.join(" ") || "cubic-bezier(.2,.8,.16,1)";
+    const frames = <T,>(from: T, to: T) => closing ? [to, from] : [from, to];
+
+    // One shell, measured from the actual source and destination on both legs.
+    sourceSurface.style.background = origins.paint;
+    targetSurface.style.background = style.background;
+    label.style.color = origins.ink;
+    dialog.dataset.glassFlight = "true";
+    const shell = glass.animate(frames(origins.frame, workspace), {duration, easing, fill: "both"});
+    const content = closing
+      ? [{opacity: 1}, {opacity: 0, offset: .24}, {opacity: 0}]
+      : [{opacity: 0}, {opacity: 0, offset: .55}, {opacity: 1}];
+    const animations = [
+      shell,
+      sourceSurface.animate(frames({opacity: 1}, {opacity: 0}), {duration, easing, fill: "both"}),
+      targetSurface.animate(frames({opacity: 0}, {opacity: 1}), {duration, easing, fill: "both"}),
+      label.animate([{opacity: closing ? 0 : origins.labelOpacity}, {opacity: 0, offset: .19}, {opacity: 0}], {duration, fill: "both"}),
+      ...Array.from(dialog.querySelectorAll(":scope > header, :scope > .atlas-columns"), part =>
+        part.animate(content, {duration, fill: "both"})),
+      header.animate(closing ? [{opacity: 0}] : [{opacity: 0}, {opacity: 0, offset: .93}, {opacity: 1}], {duration, fill: "both"}),
+      ...Array.from(layers.children, (layer, index) => {
+        const source = origins.stars[index];
+        const target = landing[index];
+        return layer.animate(frames(
+          {transform: `translate(${source.x}px,${source.y}px) rotate(45deg) scale(${source.size})`, opacity: 1},
+          {transform: `translate(${target.x}px,${target.y}px) rotate(45deg) scale(${target.size})`, opacity: 1},
+        ), {duration, easing, fill: closing ? "both" : "none"});
+      }),
+    ];
+    const start = document.timeline.currentTime;
+    if (typeof start === "number") for (const animation of animations) animation.startTime = start;
+    const motion = matchMedia(atlasMotion);
+    const cleanup = () => {
+      animations.forEach(animation => animation.cancel());
+      glass.hidden = true;
+      delete dialog.dataset.glassFlight;
+      window.removeEventListener("resize", finish);
+      motion.removeEventListener("change", finish);
+    };
+    const finish = () => {
+      if (closing) close(); // Keep the final frame painted until the dialog disappears.
+      else cleanup();
+    };
+    glass.hidden = false;
+    void shell.finished.then(finish, () => {});
+    window.addEventListener("resize", finish, {once: true});
+    motion.addEventListener("change", finish, {once: true});
+    return cleanup;
+  }, [open, origins, close]);
   const [question, setQuestion] = useState("");
   const [history, setHistory] = useState<{question: string; reply: string}[]>([]);
   const previous = useRef<HTMLOListElement>(null);
@@ -202,6 +349,7 @@ function AtlasPanel({year, user, open, close, newChat}: {
 
   const transfer = useContext(TransferContext);
   const [selected, setSelected] = useState<string[]>([]);
+  const [pendingFirstWave, setPendingFirstWave] = useState<PendingFirstWave>();
   const [missing, setMissing] = useState<{field: "competition" | "type"; original: string}>();
   const pending = useRef<AbortController | null>(null);
   const handoff = useRef<AbortController | null>(null);
@@ -317,15 +465,24 @@ function AtlasPanel({year, user, open, close, newChat}: {
         }
       }
       if (!invitations) throw new Error("Invitations require campaign access and the active 2027 tournament.");
-      type Reply = Wave | {read_answer: string; template_competitions?: string[]; read_choices?: string[]} | {unsupported: true} | {clarify_only: true} | {accept_proposal: true} | (TimeNote & {timing_only: true});
+      type Reply = Wave | {pending_first_wave: PendingFirstWave} | {read_answer: string; template_competitions?: string[]; read_choices?: string[]} | {unsupported: true} | {clarify_only: true} | {accept_proposal: true} | (TimeNote & {timing_only: true});
       const wave = await api<Reply & PlannerInfo>("/recruitment/ask", "POST", {
         question: turn, event_year: year, owner_id: user.id, context_competition: result?.competition,
         ...(semantic && {
           context_candidates: chosen.flatMap(person => demoCandidates.get(person.name) ?? []),
+          pending_first_wave: pendingFirstWave,
           pending_clock: timing ? (result?.raw_clock ?? result?.requested_time) : undefined,
           pending_morning: timing?.status === "late",
         }),
       }, request.signal);
+      if ("pending_first_wave" in wave) {
+        setPendingFirstWave(wave.pending_first_wave);
+        setPlanner({outreach_planner: wave.outreach_planner, gemini_usage: wave.gemini_usage});
+        setLookupChoices(["Short Film", "Business Venture"]);
+        setAnswer({text: "Which competition? I’ll keep the audience and timing you asked for."});
+        return;
+      }
+      setPendingFirstWave(undefined);
       if ("read_answer" in wave) {
         setLookupChoices(wave.read_choices ?? []);
         const subjects = (wave.template_competitions ?? []).map(c => invitation(c, year)?.subject).filter(Boolean);
@@ -365,7 +522,7 @@ function AtlasPanel({year, user, open, close, newChat}: {
         return;
       }
       if (wave.event_year !== year || !invitation(wave.competition, year)) throw new Error("Select the active tournament with an available template.");
-      const preserve = result && !wave.timing &&
+      const preserve = result && !wave.fresh_intent && !wave.timing &&
         (wave.continuation || (result.competition_id === wave.competition_id && !wave.needs_audience));
       setResult({...wave, ...timeNote(preserve ? result : wave)});
       setSelected(initialSelection(wave));
@@ -379,18 +536,30 @@ function AtlasPanel({year, user, open, close, newChat}: {
     }
   }
   if (!open) return null;
-  return <dialog open aria-label="Ask Atlas" className={result ? "atlas-helper atlas-review" : "atlas-helper"}
+  return <><dialog open aria-label="Ask Atlas" inert={origins?.direction === "close"}
+    data-morph-on-open={origins?.direction === "open" ? true : undefined}
+    data-morph-on-close={origins?.direction === "close" ? true : undefined}
+    className={result ? "atlas-helper atlas-review" : "atlas-helper"}
     onKeyDown={event => {
       if (event.key === "Escape" && !event.nativeEvent.isComposing) {
         event.stopPropagation();
-        close();
+        requestClose(event.currentTarget);
       }
     }}>
     <header>
-      <span className="atlas-diamond" aria-hidden="true">✧</span>
+      <svg className="atlas-header-constellation" ref={headerConstellation}
+        viewBox="0 0 28 28" width="28" height="28" fill="none" aria-hidden="true">
+        <path d="m7 16 8-8 6 11" stroke="currentColor" opacity=".43" />
+        {atlasStars.map(({x, y, r}, i) =>
+          <path className="atlas-header-star" key={i}
+            d={`m${x} ${y-r} ${r} ${r}-${r} ${r}-${r}-${r} ${r}-${r}Z`} fill="currentColor" />)}
+      </svg>
       <h2><span className="atlas-caption" aria-hidden="true">MIST workspace{year && ` · ${year}`}</span>Ask Atlas</h2>
       <button type="button" className="atlas-new" onClick={newChat}>New chat</button>
-      <button type="button" aria-label="Close dialog" onClick={close}><Minus size={18} aria-hidden="true" /></button>
+      <button type="button" aria-label="Close dialog" onClick={event => {
+        const dialog = event.currentTarget.closest("dialog");
+        if (dialog) requestClose(dialog);
+      }}><Minus size={18} aria-hidden="true" /></button>
     </header>
     <div className="atlas-columns">
       <section className="atlas-conversation" aria-label="Conversation">
@@ -486,5 +655,16 @@ function AtlasPanel({year, user, open, close, newChat}: {
         </div>
       </section>}
     </div>
-  </dialog>;
+  </dialog>
+  {origins && createPortal(<>
+    <span className="atlas-flight-shell" ref={flight} hidden aria-hidden="true">
+      <i className="atlas-flight-source" />
+      <i className="atlas-flight-target" />
+      <span className="atlas-flight-label">Ask Atlas?</span>
+    </span>
+    <span className="atlas-star-travel" ref={travel} aria-hidden="true">
+      {atlasStars.map((_, index) => <i key={index} />)}
+    </span>
+  </>, document.body)}
+  </>;
 }

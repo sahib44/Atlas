@@ -1,34 +1,131 @@
 button.atlas-launcher, dialog.atlas-helper {
+  --atlas-launcher-size: 48px;
+  --atlas-expand-distance: 116px;
+  --atlas-panel-gap: 61px;
+  --atlas-extend-motion: 560ms cubic-bezier(.2,.8,.16,1);
   --atlas-bottom: max(22px, env(safe-area-inset-bottom));
   --atlas-right: max(26px, env(safe-area-inset-right));
   position: fixed;
   right: var(--atlas-right);
 }
 button.atlas-launcher {
+  --atlas-launcher-glass: radial-gradient(at 78% 0%, #76629133, transparent 68%), rgb(12 11 15 / .93);
+  --atlas-launcher-rest: radial-gradient(at 30% 10%, #59486b, #221d30 66%);
+  --atlas-network-alpha: .28;
+  --atlas-launcher-open: 0;
   z-index: 8;
   bottom: var(--atlas-bottom);
   padding: 0;
-  width: 48px;
-  height: 48px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
+  width: calc(var(--atlas-launcher-size) + var(--atlas-launcher-open) * var(--atlas-expand-distance));
+  height: var(--atlas-launcher-size);
+  overflow: hidden;
+  border-radius: 999px;
+  transition: width var(--atlas-extend-motion);
   border: 1px solid #a18abc;
-  color: #e9defa;
-  background: radial-gradient(at 30% 10%, #59486b, #221d30 66%);
+  color: var(--atlas-launcher-ink, var(--atlas-launcher-rest-ink, #e9defa));
+  background: var(--atlas-launcher-fill, var(--atlas-launcher-rest));
+  -webkit-backdrop-filter: var(--atlas-launcher-blur, none);
+  backdrop-filter: var(--atlas-launcher-blur, none);
   box-shadow: inset 0 1px 2px #fffc, 0 4px 16px var(--shadow);
 }
-button.atlas-launcher:hover:not(:disabled) {
-  background: radial-gradient(at 30% 10%, #6a5681, #2e223e 70%);
+button.atlas-launcher:is(:hover, :focus-visible) {
+  background: var(--atlas-launcher-fill, var(--atlas-launcher-rest));
+  border-color: #a18abc;
 }
-button.atlas-launcher[aria-expanded="true"] {
-  box-shadow: inset 0 1px 2px #fffc, 0 0 0 3px #a18abc60;
+button.atlas-launcher .atlas-constellation {
+  position: absolute;
+  top: 50%;
+  right: calc((var(--atlas-launcher-size) - 48px) / 2);
+  width: 162px;
+  height: 46px;
+  transform: translateY(-50%);
+  pointer-events: none;
 }
+.atlas-launcher .atlas-star {
+  --atlas-star-rest-x: 4.5px;
+  --atlas-star-rest-y: .5px;
+  transform: translate(
+    calc(var(--atlas-star-rest-x) + (var(--atlas-star-x) - var(--atlas-star-rest-x)) * var(--atlas-launcher-open)),
+    calc(var(--atlas-star-rest-y) + (var(--atlas-star-y) - var(--atlas-star-rest-y)) * var(--atlas-launcher-open))
+  );
+  transition: transform var(--atlas-extend-motion), opacity 320ms ease;
+}
+.atlas-launcher .atlas-star-one { --atlas-star-x: -105px; --atlas-star-y: 2px; opacity: calc(1 - var(--atlas-launcher-open) * .53); }
+.atlas-launcher .atlas-star-two { --atlas-star-x: -24px; --atlas-star-y: -6px; opacity: calc(1 - var(--atlas-launcher-open) * .5); }
+.atlas-launcher .atlas-star-three { --atlas-star-x: 6px; --atlas-star-y: -5px; }
+.atlas-launcher .atlas-constellation-origin {
+  opacity: calc(.45 * (1 - var(--atlas-launcher-open)));
+  transform: translate(4.5px, .5px);
+  transition: opacity 160ms ease;
+}
+.atlas-launcher .atlas-constellation-network {
+  opacity: calc(var(--atlas-network-alpha) * var(--atlas-launcher-open));
+  stroke-dasharray: 1;
+  stroke-dashoffset: calc(1 - var(--atlas-launcher-open));
+  transition: opacity 360ms ease var(--atlas-connect-delay, 0ms), stroke-dashoffset 550ms ease var(--atlas-connect-delay, 0ms);
+  animation: var(--atlas-network-pulse, none) 1.65s 660ms ease-in-out 2;
+}
+.atlas-launcher .atlas-constellation-points {
+  opacity: calc(var(--atlas-network-alpha) * var(--atlas-launcher-open));
+  transform: scale(calc(.8 + .2 * var(--atlas-launcher-open)));
+  transform-origin: center;
+  transition: all 360ms ease var(--atlas-connect-delay, 0ms);
+}
+@keyframes atlas-constellation-pulse {
+  50% { opacity: calc(var(--atlas-network-alpha) * .63); }
+}
+button.atlas-launcher .atlas-launcher-label {
+  position: absolute;
+  pointer-events: none;
+  opacity: var(--atlas-launcher-open);
+  visibility: var(--atlas-label-visibility, hidden);
+  transition: opacity 240ms ease var(--atlas-label-delay, 0ms);
+  z-index: 1;
+  top: 50%;
+  left: 20px;
+  transform: translateY(-50%);
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 650;
+}
+:root:not([data-theme="dark"]):not([data-theme="purple-dark"]) button.atlas-launcher {
+  --atlas-launcher-glass: linear-gradient(135deg, #fff9, #f2e9fa50 57%, #fff8), rgb(255 255 255 / .92);
+  --atlas-network-alpha: .22;
+  --atlas-expanded-ink: #44246e;
+  --atlas-launcher-rest-ink: #573878;
+  --atlas-launcher-rest: radial-gradient(at 30% 10%, #fff 6%, #f9f5fc 48%, #e6d5f4 100%);
+}
+button.atlas-launcher:focus-visible:not(:disabled, [data-returned-focus], [data-measure-compact]) {
+  --atlas-launcher-open: 1;
+  --atlas-launcher-ink: var(--atlas-expanded-ink, #f4eaff);
+  --atlas-launcher-fill: var(--atlas-launcher-glass);
+  --atlas-launcher-blur: blur(15px) saturate(135%);
+  --atlas-label-visibility: visible;
+  --atlas-label-delay: 110ms;
+  --atlas-connect-delay: 160ms;
+}
+@media (hover: hover) and (pointer: fine) {
+  button.atlas-launcher:hover:not(:disabled, [data-measure-compact]) {
+    --atlas-launcher-open: 1;
+    --atlas-launcher-ink: var(--atlas-expanded-ink, #f4eaff);
+    --atlas-launcher-fill: var(--atlas-launcher-glass);
+    --atlas-launcher-blur: blur(15px) saturate(135%);
+    --atlas-label-visibility: visible;
+    --atlas-label-delay: 110ms;
+    --atlas-connect-delay: 160ms;
+    --atlas-network-pulse: atlas-constellation-pulse;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  button.atlas-launcher, button.atlas-launcher * { transition: none !important; animation: none !important; }
+}
+button.atlas-launcher[hidden] { display: none; }
+button.atlas-launcher[data-measure-compact] { visibility: hidden; transition: none; }
 button.atlas-launcher:focus-visible, dialog.atlas-helper textarea:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-dialog.atlas-helper {
+dialog.atlas-helper, dialog.navigation-drawer, a.competition-glass {
   --atlas-solid: #faf8fd;
   --atlas-pane: rgb(254 250 255 / .72);
   --atlas-header: rgb(250 247 255 / .93);
@@ -39,10 +136,12 @@ dialog.atlas-helper {
   --atlas-muted: #635e6a;
   --atlas-refraction: linear-gradient(130deg, #fff9, #ddbef341 25%, transparent 58%);
   --atlas-shadow: #30274233;
+}
+dialog.atlas-helper {
   z-index: 9;
   top: auto;
   left: auto;
-  bottom: calc(var(--atlas-bottom) + 61px);
+  bottom: calc(var(--atlas-bottom) + var(--atlas-panel-gap));
   width: min(388px, 100vw - 2 * var(--atlas-right));
   max-height: min(650px, calc(100dvh - var(--atlas-bottom) - 81px - env(safe-area-inset-top)));
   overflow: auto;
@@ -58,7 +157,55 @@ dialog.atlas-helper {
   box-shadow: 0 14px 44px var(--atlas-shadow), inset 0 0 0 1px #ffffff28;
   font-size: 14px;
 }
-:root:is([data-theme="dark"], [data-theme="purple-dark"]) dialog.atlas-helper {
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .atlas-header-star {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: atlas-header-shimmer 1.8s ease-in-out .62s infinite;
+  }
+  .atlas-header-star:nth-of-type(3) { animation-delay: .91s; }
+  .atlas-header-star:nth-of-type(4) { animation-delay: 1.19s; }
+}
+@keyframes atlas-header-shimmer {
+  0%, 100% { opacity: .76; transform: scale(.93); filter: none; }
+  34% { opacity: 1; transform: scale(1.22); filter: brightness(1.32) drop-shadow(0 0 2.5px currentColor); }
+  61% { opacity: .88; transform: scale(1.04); filter: brightness(1.08); }
+}
+.atlas-flight-shell {
+  position: fixed;
+  z-index: 8;
+  border: 1px solid transparent;
+  overflow: hidden;
+  pointer-events: none;
+}
+.atlas-flight-shell > i { position: absolute; inset: 0; }
+.atlas-flight-label {
+  position: absolute;
+  left: 20px;
+  top: 23px;
+  transform: translateY(-50%);
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 650;
+}
+.atlas-star-travel {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  pointer-events: none;
+  color: #e9d8ff;
+}
+:root[data-theme="light"] .atlas-star-travel { color: #573878; }
+.atlas-star-travel i {
+  position: absolute;
+  left: -.5px;
+  top: -.5px;
+  width: 1px;
+  height: 1px;
+  background: currentColor;
+  opacity: 0;
+}
+:root:is([data-theme="dark"], [data-theme="purple-dark"]) :is(dialog.atlas-helper, dialog.navigation-drawer, a.competition-glass) {
   --atlas-solid: #18161e;
   --atlas-pane: rgb(26 24 34 / .83);
   --atlas-header: rgb(26 24 33 / .93);
@@ -84,6 +231,91 @@ dialog.atlas-helper {
     backdrop-filter: none;
   }
 }
+/* The modal drawer shares Ask Atlas's glass, without a second blur on its backdrop. */
+:root dialog.navigation-drawer {
+  color: var(--atlas-ink);
+  background: var(--atlas-solid);
+  border-color: var(--atlas-edge);
+  border-right-color: var(--atlas-top);
+  border-radius: 0 13px 13px 0;
+  box-shadow: 14px 0 44px var(--atlas-shadow), inset -1px 0 #ffffff28;
+}
+:root dialog.navigation-drawer > header {
+  border-bottom-color: var(--atlas-edge);
+}
+:root dialog.navigation-drawer .nav-group a.active {
+  border-radius: 3px;
+  box-shadow: inset 2px 0 var(--atlas-rail);
+}
+:root dialog.navigation-drawer::backdrop {
+  background: rgb(14 12 19 / .20);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+:root[data-theme="light"] dialog.navigation-drawer::backdrop { background: rgb(42 29 55 / .12); }
+@supports ((backdrop-filter: blur(19px)) or (-webkit-backdrop-filter: blur(19px))) {
+  :root dialog.navigation-drawer {
+    background: var(--atlas-refraction), var(--atlas-pane);
+    -webkit-backdrop-filter: blur(19px) saturate(130%);
+    backdrop-filter: blur(19px) saturate(130%);
+  }
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  :root dialog.navigation-drawer {
+    background: var(--atlas-solid);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  dialog.navigation-drawer[open] { animation: atlas-drawer-in 340ms cubic-bezier(.2,.72,.2,1); }
+  dialog.navigation-drawer[open]::backdrop { animation: atlas-drawer-dim 340ms ease; }
+  dialog.navigation-drawer[data-exiting]::backdrop { animation: atlas-drawer-dim 280ms ease reverse both; }
+}
+@keyframes atlas-drawer-in { from { transform: translateX(-101%); } to { transform: translateX(0); } }
+@keyframes atlas-drawer-dim { from { opacity: 0; } to { opacity: 1; } }
+/* Only competition links opt in, not the surrounding dashboard panels or other cards. */
+:root a.competition-glass {
+  background: var(--atlas-solid);
+  border-color: var(--atlas-edge);
+  border-top-color: color-mix(in srgb, var(--atlas-top) 56%, var(--atlas-edge));
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--atlas-shadow) 48%, transparent),
+    inset 0 1px rgb(255 255 255 / .07);
+}
+:root a.competition-glass:hover {
+  border-color: color-mix(in srgb, var(--atlas-rail) 62%, var(--atlas-edge));
+  box-shadow: 0 5px 14px color-mix(in srgb, var(--atlas-shadow) 60%, transparent),
+    inset 0 1px rgb(255 255 255 / .13);
+}
+:root a.competition-glass:focus-visible {
+  outline: 2px solid var(--atlas-rail);
+  outline-offset: 2px;
+}
+@supports ((backdrop-filter: blur(10px)) or (-webkit-backdrop-filter: blur(10px))) {
+  :root a.competition-glass {
+    background: var(--atlas-refraction), var(--atlas-pane);
+    -webkit-backdrop-filter: blur(10px) saturate(115%);
+    backdrop-filter: blur(10px) saturate(115%);
+  }
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  :root a.competition-glass {
+    background: var(--atlas-solid);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+@media (forced-colors: active) {
+  :root a.competition-glass { border-color: ButtonText; box-shadow: none; }
+  :root a.competition-glass:focus-visible { outline-color: Highlight; }
+}
+dialog.atlas-helper[data-glass-flight] {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
 :root dialog.atlas-helper::backdrop { background: transparent; backdrop-filter: none; }
 dialog.atlas-helper > header {
   position: sticky;
@@ -106,7 +338,7 @@ dialog.atlas-helper > header {
 }
 .atlas-helper > header button { border-radius: 4px; min-height: 32px; }
 .atlas-helper > header button:hover { background: color-mix(in srgb, var(--atlas-rail) 15%, transparent); }
-.atlas-diamond { color: var(--atlas-rail); font-size: 23px; line-height: 1; }
+.atlas-header-constellation { color: var(--atlas-rail); flex-shrink: 0; }
 .atlas-helper > header h2 { font-size: 18px; letter-spacing: -.05em; line-height: 1.2; margin: 0; }
 .atlas-helper .atlas-caption {
   display: block;
@@ -155,10 +387,10 @@ dialog.atlas-review { width: min(846px, 100vw - 2 * var(--atlas-right)); }
 .atlas-invite summary { display: list-item; }
 @media (max-width: 680px) {
   button.atlas-launcher, dialog.atlas-helper {
+    --atlas-launcher-size: 44px;
     --atlas-bottom: max(12px, env(safe-area-inset-bottom));
     --atlas-right: max(12px, env(safe-area-inset-right));
   }
-  button.atlas-launcher { width: 44px; height: 44px; }
   .atlas-review .atlas-columns { grid-template-columns: minmax(0, 1fr); }
   .atlas-invite { border-left: none; border-top: 2px solid var(--atlas-rail); }
   .atlas-columns > section { padding: 12px; }

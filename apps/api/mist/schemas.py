@@ -124,8 +124,15 @@ class FirstWaveCheck(FirstWaveIn):
     event_year: int | None = None
 
 
+class PendingFirstWave(Input):
+    audience: Literal["approved", "named", "unspecified"]
+    candidates: list[Literal["candidate_a", "candidate_b", "candidate_c"]] = Field(max_length=3)
+    time: str = Field(max_length=48)
+
+
 class AtlasQuestion(Input):
     context_candidates: list[Literal["candidate_a", "candidate_b", "candidate_c"]] = Field(default_factory=list, max_length=3)
+    pending_first_wave: PendingFirstWave | None = None
     pending_clock: str | None = Field(default=None, max_length=48)
     pending_morning: bool = Field(default=False, strict=True)
     owner_id: UUID | None = None

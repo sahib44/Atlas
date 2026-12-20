@@ -17,6 +17,35 @@ from .synthetic_words import NAMES, sanitize
 
 GUIDE = Path(__file__).with_name("guides") / "semantic-demo.md"
 CLARIFY = {"clarify_only": True}
+AMBIGUOUS = r"\b(not|never|don't|dont|except|excluding|leave|out|add|either|or|but|cancel|remove|reminders?|follow|category|group projects|no)\b"
+WAVE = r"\bfirst[ -]waves?\b"
+APPROVED = r"\b(?:approved|eligible) (?:judges|candidates|nominees|nominations)\b|\bones approved\b"
+
+
+def literal_time(text):
+    clock = re.search(rf"(?<![a-z0-9]){CLOCK}(?![a-z0-9:])", text)
+    day = re.search(rf"\b(?:{DAY}|tonight)\b", text)
+    if clock and day:
+        return text[min(clock.start(), day.start()):max(clock.end(), day.end())]
+    return clock[0] if clock else day[0] if day else ""
+
+
+def wave_time_safe(value):
+    if not value:
+        return True
+    # Tonight is treated as late, never considered an implicit daytime send.
+    return bool(TIME.fullmatch(value) or (value.endswith(" tonight") and re.fullmatch(CLOCK, value[:-8])))
+
+
+def first_wave_intent(comp, audience, aliases, when):
+    if not wave_time_safe(when) or (audience == "named") != bool(aliases) or len(set(aliases)) != len(aliases):
+        return CLARIFY
+    if not comp:
+        return {"pending_first_wave": {"audience": audience, "candidates": aliases, "time": when}}
+    names = None if audience == "approved" else [NAMES[token] for token in aliases]
+    note = when[:-8] + " today" if when.endswith(" tonight") else when
+    return Invitation(comp, names, note or None, "preview")
+
 
 
 class Edit(BaseModel):
@@ -85,12 +114,12 @@ def local_edit(text, data):
     read = read_kind(text)
     if read:
         action = read
+    elif re.search(WAVE, text):
+        action, value = "first_wave", literal_time(text)
     elif re.search(r"\b(approved|eligible)\b", text):
         action = "approved_group"
     elif ids:
         action = "select_candidates"
-    elif re.search(r"\bfirst[ -]waves?\b", text):
-        action = "first_wave"
     elif comp:
         action = "change_competition"
     elif data.pending_morning and re.search(r"\b(yes|yeah|yep|sure|works|fine|confirm)\b", text):
@@ -125,18 +154,25 @@ def validate(edit, text, data):
             return {"read_answer": "Please ask about one competition and one lookup at a time."}
         comp = mentioned[0] if mentioned else data.context_competition
         return {"read_tool": edit.action, "competition": comp, "name": NAMES[ids[0]] if ids else None}
-    if edit.action == "clarify" or re.search(
-        r"\b(not|never|don't|dont|except|excluding|leave|out|add|either|or|but|cancel|remove|reminders?|follow|category|group projects|no)\b", text
-    ):
+    if edit.action == "clarify" or re.search(AMBIGUOUS, text):
         return CLARIFY
     mentioned = [m[0].title() for m in TARGET.finditer(text)]
-    comp = edit.competition or data.context_competition
-    if not comp or len(mentioned) > 1 or comp != (mentioned[0] if mentioned else data.context_competition):
+    comp = edit.competition or (mentioned[0] if len(mentioned) == 1 else data.context_competition)
+    if len(mentioned) > 1 or comp != (mentioned[0] if mentioned else data.context_competition):
         return CLARIFY
     ids = re.findall(r"candidate_[abc]", text)
     if sorted(ids) != sorted(edit.candidates) or len(ids) != len(set(ids)):
         return CLARIFY
-    group = bool(re.search(r"\b(?:approved|eligible) (?:judges|candidates|nominees|nominations)\b|\bones approved\b", text))
+    group = bool(re.search(APPROVED, text))
+    if edit.action in {"first_wave", "approved_group", "select_candidates"} and re.search(WAVE, text):
+        when = literal_time(text)
+        if (edit.time.lower() != when or len(re.findall(r"\d+", text)) != len(re.findall(r"\d+", when))
+                or len(re.findall(rf"\b(?:{DAY}|tonight)\b", text)) != len(re.findall(rf"\b(?:{DAY}|tonight)\b", when))
+                or (ids and group)):
+            return CLARIFY
+        return first_wave_intent(comp, "approved" if group else "named" if ids else "unspecified", ids, when)
+    if not comp:
+        return CLARIFY
     if edit.action == "confirm_proposed_time":
         if (data.pending_morning and data.context_competition and not edit.time and not ids
                 and not mentioned and re.fullmatch(
@@ -190,6 +226,11 @@ def interpret(data, mode):
     text = sanitize(data.question)
     if not text:
         return CLARIFY, {}
+    if data.pending_first_wave and (match := re.fullmatch(
+        rf"(?:for |the )?({TARGET.pattern})(?: please)?[.!?]*", text, re.I
+    )):
+        pending = data.pending_first_wave
+        return first_wave_intent(match[1].title(), pending.audience, pending.candidates, pending.time), {}
     body = payload(text, data)
     status = mode
     try:

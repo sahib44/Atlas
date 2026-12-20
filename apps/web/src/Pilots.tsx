@@ -30,7 +30,7 @@ export function Competitions() {
     </Heading>
     <ErrorBox error={tournament.error || categories.error} />
     {!tournament.error && (categories.isPending ? <Loading /> : <div className="pilot-grid">
-      {categories.data?.map((category) => <Link className="pilot-card" to={tournamentPath(`/competitions/${category.slug}`, tournament.year)} key={category.slug}>
+      {categories.data?.map((category) => <Link className="pilot-card competition-glass" to={tournamentPath(`/competitions/${category.slug}`, tournament.year)} key={category.slug}>
         <span className="pilot-card-icon"><Users size={20} /></span>
         <strong>{category.name} <UnreadMarker count={category.unread_count} /></strong>
         <JudgeCoverage name={category.name} confirmed_count={category.confirmed_count} required_count={category.required_count} />
@@ -81,7 +81,7 @@ export function CompetitionCategory() {
       {!tournament.error && (query.isPending ? <Loading /> : query.data?.items.length ? (
         <div className="pilot-grid">
           {query.data.items.map((pilot) => (
-            <Link className="pilot-card" to={`/competitions/${category}/${pilot.id}`} key={pilot.id}>
+            <Link className="pilot-card competition-glass" to={`/competitions/${category}/${pilot.id}`} key={pilot.id}>
               <span className="pilot-card-icon"><Users size={20} /></span>
               {pilot.is_pilot && <span className="pilot-card-year">PILOT · {pilot.event_year}</span>}
               <strong>{pilot.name} <UnreadMarker count={pilot.unread_count} /></strong>

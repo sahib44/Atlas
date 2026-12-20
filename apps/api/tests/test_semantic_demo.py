@@ -234,3 +234,45 @@ def test_readonly_questions(client, semantic, question, action, comp, aliases, e
     assert expected in answer["read_answer"] and "matched" not in answer
     sent(semantic)
     assert outreach_state() == before
+
+
+def ask_wave(client, question, context=None, pending=None):
+    return ok(client.post("/api/recruitment/ask", json={"event_year": 2027, "question": question,
+        "context_competition": context, "pending_first_wave": pending}))
+
+
+def test_full_first_wave_with_missing_competition_retains_fields(client, semantic):
+    before = outreach_state()
+    respond(semantic, "first_wave", time="3pm tomorrow")
+    first = ask_wave(client, "send first waves to current approved judges for 3pm tomorrow")
+    assert first["pending_first_wave"] == {"audience": "approved", "candidates": [], "time": "3pm tomorrow"}
+    picked = ask_wave(client, "Short Film", pending=first["pending_first_wave"])
+    assert picked["competition"] == "Short Film"
+    assert {"Jo Sample", "Sam Sample"} <= {x["name"] for x in picked["matched"]}
+    assert picked["requested_time"] == "3pm tomorrow"
+    assert picked["timing"] == {"status": "ready", "label": "3:00 p.m. ET"}
+    assert outreach_state() == before
+    sent(semantic)  # second turn is a local slot fill, not a second request
+
+
+@pytest.mark.parametrize("when,status", [("9pm tomorrow", "late"), ("3 tomorrow", "ambiguous"), ("3pm", "needs_date")])
+def test_combined_named_recipient_with_timing_rules(client, semantic, when, status):
+    before = outreach_state()
+    respond(semantic, "first_wave", competition="Short Film", candidates=["candidate_b"], time=when)
+    out = ask_wave(client, f"prep a first wave for Jo Sample for Short Film at {when}")
+    assert out["fresh_intent"]
+    assert [x["name"] for x in out["matched"]] == ["Jo Sample"]
+    assert out["timing"]["status"] == status
+    assert outreach_state() == before
+
+
+def test_negated_timing_never_creates_draft(client, semantic):
+    respond(semantic, "first_wave", competition="Short Film", time="3pm tomorrow")
+    assert ask_wave(client, "send Short Film first waves but not at 3pm tomorrow")["clarify_only"]
+
+
+def test_new_request_does_not_inherit_pending_time(client, semantic):
+    respond(semantic, "first_wave", competition="Short Film")
+    pending = {"audience": "approved", "candidates": [], "time": "3pm tomorrow"}
+    result = ask_wave(client, "prep a Short Film first wave", pending=pending)
+    assert result["needs_audience"] and result["timing"] is None and result["fresh_intent"]

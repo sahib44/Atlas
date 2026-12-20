@@ -819,7 +819,11 @@ def ask_recruitment(data: AtlasQuestion, request: Request, user=Depends(require(
     intent = interpreted or atlas_intent.parse_request(data.question, data.context_competition)
     if not intent:
         return {"unsupported": True}
-    advice = atlas_intent.timing_advice(intent.requested_time)
+    if semantic and intent.requested_time and intent.action == "preview":
+        from .semantic_demo import clock_note
+        advice = clock_note(intent.requested_time, intent.competition)["timing"]
+    else:
+        advice = atlas_intent.timing_advice(intent.requested_time)
     if intent.action == "timing":
         if actions:
             from .gemini_conversation_mock import apply_patch
@@ -854,6 +858,8 @@ def ask_recruitment(data: AtlasQuestion, request: Request, user=Depends(require(
         planner_status["gemini_usage"] = atlas_gemini_demo.usage(intent)
     wave = resolve_first_wave(db, intent.competition, intent.names)
     wave.setdefault("excluded_count", len(wave["unresolved"]))
+    if semantic and not intent.continuation:
+        wave["fresh_intent"] = True
     return {**wave, **planner_status, "requested_time": intent.requested_time, "timing": advice,
             "continuation": intent.continuation, "needs_audience": intent.names == []}
 
