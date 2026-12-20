@@ -80,7 +80,9 @@ type GeminiUsage = {
   reset_at: string | null; reason: keyof typeof fallbackReasons | null;
 };
 
-function PlannerStatus({wave}: {wave: Wave}) {
+type PlannerInfo = Pick<Wave, "outreach_planner" | "gemini_usage">;
+
+function PlannerStatus({wave}: {wave: PlannerInfo}) {
   const {outreach_planner: mode, gemini_usage: usage} = wave;
   if (!mode) return null;
   const reason = usage?.reason;
@@ -164,6 +166,7 @@ function AtlasPanel({year, user, open, close, newChat}: {
   const [answer, setAnswer] = useState<Awaited<ReturnType<typeof askWorkspace>>>();
   const [input, setInput] = useState("");
   const [result, setResult] = useState<Wave>();
+  const [planner, setPlanner] = useState<PlannerInfo>();
   const [error, setError] = useState<unknown>();
   const [busy, setBusy] = useState(false);
   const template = result && invitation(result.competition, result.event_year);
@@ -278,6 +281,7 @@ function AtlasPanel({year, user, open, close, newChat}: {
       const workspace = /\b(coverage|slots|approvals?|submissions?|review|rule\s*book)\b/i.test(message);
       if (!isInvitationQuestion(message) && (workspace || (!result && !missing))) {
         setResult(undefined);
+        setPlanner(undefined);
         setMissing(undefined);
         return setAnswer(await askWorkspace(message, user, year));
       }
@@ -299,10 +303,11 @@ function AtlasPanel({year, user, open, close, newChat}: {
         turn = `make it ${result.requested_time} ${day}`;
       }
       type Reply = Wave | {unsupported: true} | {clarify_only: true} | {accept_proposal: true} | (TimeNote & {timing_only: true});
-      const wave = await api<Reply>("/recruitment/ask", "POST", {
+      const wave = await api<Reply & PlannerInfo>("/recruitment/ask", "POST", {
         question: turn, event_year: year, owner_id: user.id, context_competition: result?.competition,
       }, request.signal);
       setMissing(undefined);
+      setPlanner({outreach_planner: wave.outreach_planner, gemini_usage: wave.gemini_usage});
       if ("accept_proposal" in wave) {
         if (timing?.status === "late") acceptProposal();
         else setAnswer({text: "There’s no proposed time to confirm. What day and time should I use?"});
@@ -388,7 +393,7 @@ function AtlasPanel({year, user, open, close, newChat}: {
               {person.unanswered ? " · Waiting for a reply" : person.status !== "sent" && ` · ${person.status}`}</p>)}
             <p>No follow-up template is available.</p>
           </div>}
-          {result && <PlannerStatus wave={result} />}
+          {planner && <PlannerStatus wave={planner} />}
           {result?.needs_audience && <p>Who do you want to send it to?</p>}
           {result && !result.needs_audience && <p>{result.matched.length === 1 ? "I found one eligible judge." : `I found ${result.matched.length} eligible judges.`}
             {!!unresolved.length && " I left out names without a unique eligible match."}</p>}

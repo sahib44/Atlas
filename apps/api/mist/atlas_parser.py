@@ -44,6 +44,8 @@ def timing_advice(raw):
     """Timing is an organizer note only. Never convert a late request into a booking."""
     if raw is None:
         return None
+    if not TIME.fullmatch(raw):
+        return {"status": "unclear"}
     clock = re.search(r"(\d{1,2})(?::(\d{2}))? *(?:([ap])\.?m\.?)?", raw, re.I)
     if not clock:
         return {"status": "unclear"}
@@ -53,9 +55,10 @@ def timing_advice(raw):
         if not 1 <= h <= 12:
             return {"status": "unclear"}
         h = h % 12 + (12 if meridiem.lower() == "p" else 0)
-    elif 1 <= h <= 12:
-        if (h % 12 + 12, m) <= (17, 0):
-            return {"status": "ambiguous"}
+    elif 1 <= h <= 7 or h == 12:
+        return {"status": "ambiguous"}
+    if h < 8:
+        return {"status": "unclear"}
     if (h, m) > (17, 0):
         tomorrow = datetime.now(ZoneInfo("America/New_York")).date() + timedelta(days=1)
         return {"status": "late", "proposal": f"tomorrow at 8 a.m. ET ({tomorrow.isoformat()})"}
@@ -71,6 +74,10 @@ def parse_request(question: str, context=None) -> Invitation | None:
         text = re.sub(r" instead$", "", text, flags=re.I)
     if re.search(r"\b(?:don['’]t|do not|never|except|excluding|instead|but|or|20\d\d)\b", text, re.I):
         return None
+    if context and text.lower().startswith("make it "):
+        edit = TIME.fullmatch(text[8:])
+        if edit:
+            return Invitation(context, [], edit[1], "timing", True)
     # A scheduling question can only revise the timing note on an existing preview.
     # Match the entire request so recipients and additional actions cannot be dropped.
     if re.search(r"\bschedule\b", text, re.I):

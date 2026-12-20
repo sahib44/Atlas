@@ -429,3 +429,35 @@ def test_mock_model_first_dialogue_patches(client, monkeypatch):
     monkeypatch.setattr(mock, "mock_interpret", lambda *_: {"action": "time", "time": "3pm", "email": "no"})
     assert follow("make it 3pm") == {"clarify_only": True}
     assert outreach_state() == before
+
+
+def test_timing_window_and_fallback_without_fixtures(monkeypatch):
+    from mist import gemini_conversation_mock as mock
+    from mist.atlas_parser import parse_request, timing_advice
+
+    def unexpected_fixture(*args):
+        pytest.fail("Fallback must not invoke timing fixtures")
+
+    monkeypatch.setattr(mock.timing_fixtures, "interpret", unexpected_fixture)
+
+    def fallback(text, context="Short Film"):
+        return mock.apply_mock(text, context, fixtures=False)
+
+    for raw, status in (
+        ("7:59 AM", "unclear"), ("8 AM", "ready"), ("5 PM", "ready"),
+        ("17:01", "late"), ("3 tomorrow", "ambiguous"), ("7", "ambiguous"),
+        ("12", "ambiguous"), ("13 PM", "unclear"), ("24:00", "unclear"),
+    ):
+        assert timing_advice(raw)["status"] == status
+    correction = "actually make it 10 tomorrow"
+    assert parse_request(correction, "Short Film").action == "timing"
+    assert fallback(correction) == {
+        "timing_only": True, "requested_time": "10 tomorrow",
+        "timing": {"status": "ready", "label": "10:00 a.m. ET"},
+    }
+    assert fallback("make it 3pm")["timing"]["status"] == "needs_date"
+    assert fallback("Can we schedule that for 9 PM?")["timing"]["status"] == "late"
+    assert fallback("8 AM is fine") == {"accept_proposal": True}
+    assert fallback("8 AM is fine", None) == {"clarify_only": True}
+    switch = fallback("Switch to Business Venture.")
+    assert switch.competition == "Business Venture" and switch.names == [] and switch.continuation

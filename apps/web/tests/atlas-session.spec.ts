@@ -71,13 +71,16 @@ test("Ask Atlas keeps the draft across workspace navigation and clears it at ses
   await expect(panel).toContainText(/Requested timing.*tomorrow at 8 a\.m\. ET/);
   await expect(open).toBeEnabled();
   await ask("Can we schedule that for 4 PM?", true);
+  await expect(panel).toContainText("Which day should I use for that time?");
+  await expect(open).toBeDisabled();
+  await ask("tomorrow", true);
   await expect(panel).toContainText(/Requested timing.*4:00 p\.m\. ET/);
   await expect(panel).toContainText("Nothing has been scheduled");
   await expect(jo).toBeChecked();
   await expect(open).toBeEnabled();
   await panel.getByRole("button", {name: "New chat"}).click();
   await expectEmptySession();
-  expect(writes).toEqual(Array(4).fill(endpoint));
+  expect(writes).toEqual(Array(5).fill(endpoint));
 
   // Sign out with a populated draft. Reuse the same account without a page reload.
   await ask("Invite Sam Sample for Short Film");
@@ -89,7 +92,7 @@ test("Ask Atlas keeps the draft across workspace navigation and clears it at ses
   await page.getByRole("button", {name: "Sign in", exact: true}).click();
   await launcher.click();
   await expectEmptySession();
-  expect(writes).toEqual([...Array(5).fill(endpoint), "/api/auth/logout", "/api/auth/login"]);
+  expect(writes).toEqual([...Array(6).fill(endpoint), "/api/auth/logout", "/api/auth/login"]);
 });
 
 test("leaving a pending handoff cancels navigation and a tournament change resets chat", async ({page, baseURL}) => {

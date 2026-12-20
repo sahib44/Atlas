@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 from . import timing_fixtures
-from .atlas_parser import Invitation, DAY, CLOCK, recipients, timing_advice
+from .atlas_parser import Invitation, DAY, TIME, TARGET, recipients, timing_advice
 
 Competition = Literal["Short Film", "Business Venture"]
 
@@ -40,8 +40,14 @@ def mock_interpret(text, context):
         # An explicit alternative time uses the timing path, not proposal acceptance.
         if re.search(r"^(?:yes)|works|fine", text, re.I):
             return {"action": "accept_proposal"}
-    time = re.fullmatch(rf"(?:can we schedule (?:it|that) for |schedule (?:it |that )?for |make it )((?:{DAY} (?:at )?)?{CLOCK}(?: {DAY})?)(?: instead)?\.?", text, re.I)
-    if time:
+    switch = re.fullmatch(rf"switch to ({TARGET.pattern})\.?", text, re.I)
+    if context and switch:
+        return {"action": "outreach", "competition": switch[1].title(), "audience": "missing"}
+    time = re.fullmatch(
+        r"(?:actually,? )?(?:can we schedule (?:it|that) for |schedule (?:it |that )?for |make it )"
+        r"(.+?)(?: instead)?\.?", text, re.I,
+    )
+    if time and TIME.fullmatch(time[1]):
         return {"action": "time", "time": time[1]}
     opening = re.fullmatch(r"(?:could we |can we |let['’]s )?(?:put together|prep) (?:a )?first[- ]wave for (.+?) (?:for|in) (short film|business venture)\.?", text, re.I)
     if opening:
@@ -52,12 +58,16 @@ def mock_interpret(text, context):
     return None
 
 
-def apply_mock(question, context):
-    patch = timing_fixtures.interpret(question) if context else None
+def apply_mock(question, context, *, fixtures=True):
+    patch = timing_fixtures.interpret(question) if fixtures and context else None
     if patch is None:
         patch = mock_interpret(question, context)
     if patch is None:
         return None
+    return apply_patch(patch, question, context)
+
+
+def apply_patch(patch, question, context):
     try:
         p = Patch.model_validate(patch)
     except ValidationError:
@@ -67,7 +77,7 @@ def apply_mock(question, context):
     if p.action == "accept_proposal":
         return {"accept_proposal": True} if context else {"clarify_only": True}
     if p.action == "time":
-        if not context or not re.fullmatch(rf"(?:{DAY} (?:at )?)?{CLOCK}(?: {DAY})?", p.time, re.I):
+        if not context or not TIME.fullmatch(p.time):
             return {"clarify_only": True}
         advice = timing_advice(p.time)
         if advice["status"] == "ready" and not re.search(DAY, p.time, re.I):

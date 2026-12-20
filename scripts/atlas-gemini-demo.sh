@@ -2,14 +2,17 @@
 set -eu
 cd "$(dirname "$0")/.."
 timing=0
+actions=0
 case "${1:-}" in
+    actions-mock) [ "$#" -eq 1 ]; mode=mock; actions=1 ;;
+    actions-live) [ "$#" -eq 2 ] && [ "$2" = "--confirm-billing-disabled" ] || exit 2; mode=live; actions=1 ;;
     mock)
         mode=mock
         if [ "$#" -eq 2 ] && [ "$2" = "--timing-fixtures" ]; then timing=1
         elif [ "$#" -ne 1 ]; then exit 2
         fi ;;
     live) [ "$#" -eq 2 ] && [ "$2" = "--confirm-billing-disabled" ] || exit 2; mode=live ;;
-    *) echo "Usage: $0 mock [--timing-fixtures] | live --confirm-billing-disabled"; exit 2 ;;
+    *) echo "Usage: $0 mock [--timing-fixtures] | actions-mock | actions-live --confirm-billing-disabled | live --confirm-billing-disabled"; exit 2 ;;
 esac
 project="atlas-gemini-demo-$(uuidgen | tr '[:upper:]' '[:lower:]')"
 export POSTGRES_USER=mist POSTGRES_DB=mist_gemini_demo POSTGRES_PASSWORD=fictionalDemoPostgres
@@ -17,6 +20,12 @@ export SEED_PASSWORD=fictionalDemoAtlas42 MIST_ACCOUNT_MODE=sandbox COOKIE_SECUR
 export COMPETITIONS_CHAIR_PASSWORD=fictionalDemoAtlas42 COMPETITIONS_MEMBER_PASSWORD=fictionalDemoAtlas42
 export API_PORT=15189 WEB_PORT=15188
 unset MIST_PUBLIC_ORIGIN MIST_ACCOUNT_TOKEN_KEY MIST_RECOVERY_KEY MIST_COMPETITIONS_LEAD_EMAIL MIST_ALLOW_TEST_ACCOUNT_LINKS
+if [ "$actions" = 1 ]; then
+    # Keep browser automation on a distinct origin from live quota.
+    if [ "$mode" = mock ]; then export API_PORT=15195 WEB_PORT=15194
+    else export API_PORT=15197 WEB_PORT=15196
+    fi
+fi
 for port in "$API_PORT" "$WEB_PORT"; do
     if nc -z 127.0.0.1 "$port"; then echo "Demo port $port is in use"; exit 1; fi
 done
@@ -31,9 +40,9 @@ compose build api web
 compose up -d db
 (
     for _ in $(seq 1 120); do
-        if curl -fs http://127.0.0.1:15189/health >/dev/null; then
+        if curl -fs http://127.0.0.1:$API_PORT/health >/dev/null; then
             compose up -d --no-deps web
-            echo "Atlas demo: http://127.0.0.1:15188 • chair@example.com / fictionalDemoAtlas42"
+            echo "Atlas demo: http://127.0.0.1:$WEB_PORT • chair@example.com / fictionalDemoAtlas42"
             exit
         fi
         sleep 1
@@ -45,7 +54,7 @@ docker volume create atlas-gemini-usage >/dev/null
 compose run --rm --use-aliases --service-ports \
     -v atlas-gemini-usage:/usage \
     -e MIST_GEMINI_DAILY -e MIST_GEMINI_RPM -e MIST_GEMINI_TPM \
-    -e "MIST_TIMING_FIXTURES=$timing" -e "MIST_GEMINI_DEMO=$mode" -e MIST_GEMINI_DISPOSABLE=1 api sh -ec '
+    -e "MIST_GEMINI_ACTIONS=$actions" -e "MIST_TIMING_FIXTURES=$timing" -e "MIST_GEMINI_DEMO=$mode" -e MIST_GEMINI_DISPOSABLE=1 api sh -ec '
     unset GEMINI_API_KEY
     if [ "$MIST_GEMINI_DEMO" = live ]; then
         restore() { stty echo </dev/tty; }

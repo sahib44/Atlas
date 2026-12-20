@@ -1,4 +1,4 @@
-"""Load two fictional Short Film nominees into the isolated demo only."""
+"""Load fictional Short Film and Business Venture nominees into the isolated demo only."""
 import os
 
 from mist.db import engine
@@ -15,3 +15,5 @@ with TestClient(app, headers={"X-MIST-Request": "1"}) as client:
     film = competition(client, "Short Film")
     for name, address in (("Sam Sample", "sam-demo@example.org"), ("Jo Sample", "jo-demo@example.org")):
         review(client, submit(client, film, name=name, address=address))
+    venture = competition(client, "Business Venture")
+    review(client, submit(client, venture, name="Rae Sample", address="rae-demo@example.org"))

@@ -1,5 +1,6 @@
 """Chair review and recruitment views over existing competition nominations."""
 
+import os
 from uuid import UUID
 
 from anyio import from_thread
@@ -790,20 +791,35 @@ def ask_recruitment(data: AtlasQuestion, request: Request, user=Depends(require(
 
     planner = atlas_gemini_demo.mode(db)
     interpreted = None
-    if planner == "mock":
+    planner_status = {}
+    actions = planner and os.getenv("MIST_GEMINI_ACTIONS") == "1"
+    if actions:
+        from .gemini_actions import interpret
+        actor_id = user.id
+        db.rollback()
+        interpreted, planner_status = interpret(data.question, data.context_competition, planner)
+        user = current_user(session_user(request, db), db)
+        if user.id != actor_id or not allowed(user, "campaigns") or not allowed(user, "judges"):
+            fail("forbidden", "Judge and campaign access are required.", 403)
+        if tournament_options(db)["default_year"] != data.event_year:
+            fail("wrong_tournament", "Select the active tournament with an available template.", 409)
+    if interpreted is None and (planner == "mock" or actions):
         from .gemini_conversation_mock import apply_mock
-        interpreted = apply_mock(data.question, data.context_competition)
-        if isinstance(interpreted, dict):
-            return interpreted
+        interpreted = apply_mock(data.question, data.context_competition, fixtures=not actions)
+    if isinstance(interpreted, dict):
+        return {**interpreted, **planner_status}
     intent = interpreted or atlas_intent.parse_request(data.question, data.context_competition)
     if not intent:
         return {"unsupported": True}
     advice = atlas_intent.timing_advice(intent.requested_time)
     if intent.action == "timing":
+        if actions:
+            from .gemini_conversation_mock import apply_patch
+            return apply_patch({"action": "time", "time": intent.requested_time}, data.question, data.context_competition)
         return {"timing_only": True, "timing": advice, "requested_time": intent.requested_time}
     if intent.action in {"preview", "reply"}:
         supported = True
-    elif atlas_intent.enabled():
+    elif not actions and atlas_intent.enabled():
         # Don't keep a database connection or rely on stale permissions during a model call.
         actor_id = user.id
         db.rollback()
@@ -816,8 +832,7 @@ def ask_recruitment(data: AtlasQuestion, request: Request, user=Depends(require(
         supported = intent.action in atlas_intent.DIRECT
     if not supported and intent.action not in atlas_intent.DIRECT:
         return {"unsupported": True}
-    planner_status = {}
-    if planner:
+    if planner and not actions:
         actor_id = user.id
         db.rollback()
         calls = atlas_gemini_demo.plan(intent, planner)

@@ -137,3 +137,51 @@ which receives a fixed fixture ID. Its structured action runs before the scripte
 interpreter. Unsupported inputs and invalid outputs fall back locally. The panel
 requires an active late-time proposal for confirmation. These checks exercise
 preview behavior only. They cannot measure natural-language model accuracy.
+
+### Structured action demo
+
+Run from the isolated feature checkout. This experiment is off by default.
+It uses a separate fictional database with Sam Sample and Jo Sample for Short
+Film and Rae Sample for Business Venture. No worker runs.
+
+```sh
+./scripts/atlas-gemini-demo.sh actions-mock
+```
+
+Open http://127.0.0.1:15194 and use the printed login. From a second terminal
+with the web test dependencies installed, run the mock browser checks.
+
+```sh
+cd /tmp/atlas-gemini-benchmark/apps/web
+BASE_URL=http://127.0.0.1:15194 npm run test:e2e -- atlas-action.spec.ts
+```
+
+For a separate manual live evaluation only, first verify billing is disabled.
+Use the hidden Terminal prompt. Keep the key out of commands and chat.
+
+```sh
+cd /tmp/atlas-gemini-benchmark
+./scripts/atlas-gemini-demo.sh actions-live --confirm-billing-disabled
+```
+
+Open http://127.0.0.1:15196. In Ask Atlas, try these seven fictional turns
+in order. Each turn can use at most one request, with the shared usage
+budget and 429 stop described above. Stop the demo with Ctrl-C.
+
+1. Let's send some Short Film first waves
+2. current approved nominations
+3. actually make it 10 tomorrow
+4. Can we schedule that for 9 PM?
+5. 8 AM is fine
+6. Switch to Business Venture
+7. current approved nominations
+
+The action demo replaces the tool planner for this run. Gemini receives a
+fixed synthetic paraphrase from `apps/api/mist/gemini_actions.py` and a
+response schema. No chat text, prior turns, roster, eligibility results,
+or template is copied into the request. Only allowlisted fixture inputs
+reach this path. Atlas checks the returned action and value against the
+permitted edit before resolving the preview locally. A mismatched or invalid
+response uses local fallback. Other wording stays local. The mock replays
+fixture labels. A successful local preview alone does not establish a
+successful Gemini extraction. Check the planner notice for each turn.
