@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { Bot, X } from "lucide-react";
+import { Minus } from "lucide-react";
 import { useTournament } from "./CompetitionCoverage";
 import { askWorkspace } from "./atlasQuestions";
 import "./atlas-helper.css";
@@ -148,7 +148,11 @@ export function AtlasLauncher({user}: {user: User}) {
     <button ref={launcher} type="button" className="primary atlas-launcher" aria-label="Ask Atlas"
       disabled={isPending} aria-busy={isPending} title={isPending ? "Loading tournament…" : "Ask Atlas"}
       aria-haspopup="dialog" aria-expanded={asking} onClick={() => setAsking(open => !open)}>
-      <Bot aria-hidden="true" size={25} />
+      <svg className="atlas-constellation" viewBox="0 0 28 28" width="28" height="28" fill="none" aria-hidden="true">
+        <path d="M8 17l8-8 6 11" stroke="currentColor" opacity=".45" />
+        <path d="m8 13 4 4-4 4-4-4 4-4Zm8-9 5 5-5 5-5-5 5-5Zm6 13 3 3-3 3-3-3 3-3Z"
+          fill="currentColor" />
+      </svg>
     </button>
     {/* The authenticated SessionScope remounts on identity or permission changes. */}
     <AtlasPanel key={`${year}:${chat}`} user={user} year={year} open={asking}
@@ -383,9 +387,10 @@ function AtlasPanel({year, user, open, close, newChat}: {
       }
     }}>
     <header>
+      <span className="atlas-diamond" aria-hidden="true">✧</span>
       <h2><span className="atlas-caption" aria-hidden="true">MIST workspace{year && ` · ${year}`}</span>Ask Atlas</h2>
       <button type="button" className="atlas-new" onClick={newChat}>New chat</button>
-      <button type="button" aria-label="Close dialog" onClick={close}><X size={18} /></button>
+      <button type="button" aria-label="Close dialog" onClick={close}><Minus size={18} aria-hidden="true" /></button>
     </header>
     <div className="atlas-columns">
       <section className="atlas-conversation" aria-label="Conversation">
