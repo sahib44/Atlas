@@ -22,7 +22,9 @@ CLARIFY = {"clarify_only": True}
 class Edit(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     action: Literal["first_wave", "change_time", "select_candidates", "change_competition",
-                    "approved_group", "confirm_proposed_time", "clarify"]
+                    "approved_group", "confirm_proposed_time", "clarify",
+                    "read_roster", "read_approved", "read_confirmed", "read_eligible", "read_openings",
+                    "read_history", "read_templates"]
     competition: Literal["", "Short Film", "Business Venture"]
     candidates: list[Literal["candidate_a", "candidate_b", "candidate_c"]] = Field(max_length=3)
     time: str = Field(max_length=48)
@@ -61,12 +63,29 @@ def fields(value):
     return day[0] if day else "", clock[0] if clock else ""
 
 
+def read_kind(text):
+    """Safety boundary for non-mutating questions; never authorize an edit from a lookup."""
+    inquiry = re.search(r"^(?:(?:hey|yo|please)[, ]+)?(?:who(?:s|'s)?|what|which|how many|have we|did we|has|is there|are there|list|look up|show me|tell me)\b", text)
+    if not inquiry:
+        return None
+    for pattern, action in [(r"templates?", "templates"), (r"slots?|openings?|spots?|capacity", "openings"),
+                            (r"contacted|sent|invited|history|emailed", "history"), (r"confirmed", "confirmed"),
+                            (r"eligible", "eligible"), (r"approved", "approved"),
+                            (r"who(?:s|'s)?|judges?|roster", "roster")]:
+        if re.search(r"\b(?:" + pattern + r")\b", text):
+            return "read_" + action
+    return "clarify"
+
+
 def local_edit(text, data):
     """Offline stand-in and fallback, never run before live extraction."""
     comp = TARGET.search(text)
     ids = re.findall(r"candidate_[abc]", text)
     value = ""
-    if re.search(r"\b(approved|eligible)\b", text):
+    read = read_kind(text)
+    if read:
+        action = read
+    elif re.search(r"\b(approved|eligible)\b", text):
         action = "approved_group"
     elif ids:
         action = "select_candidates"
@@ -87,6 +106,25 @@ def local_edit(text, data):
 
 def validate(edit, text, data):
     """Ground every change in explicit evidence after extraction. No write actions."""
+    kind = read_kind(text)
+    if kind == "clarify":
+        # Preserve casual time edits such as "what about 4pm?" without mistaking
+        # unrelated questions for edits.
+        if edit.action != "change_time" or not re.match(r"(?:what|how) about\b", text):
+            return CLARIFY
+        kind = None
+    if edit.action.startswith("read_") or kind:
+        # A mistaken model edit must not create a preview from a lookup.
+        if not edit.action.startswith("read_") or (kind and kind != edit.action):
+            return {"read_answer": "Which would you like to check: the roster, open spots, invitation history, or templates?"}
+        mentioned = [m[0].title() for m in TARGET.finditer(text)]
+        ids = re.findall(r"candidate_[abc]", text)
+        if (edit.time or len(mentioned) > 1 or edit.competition not in ("", *(mentioned or [data.context_competition]))
+                or ids != edit.candidates or len(ids) > 1 or (ids and edit.action != "read_history")
+                or re.search(r"\b(not|except|excluding|or|but|cancel|remove)\b", text)):
+            return {"read_answer": "Please ask about one competition and one lookup at a time."}
+        comp = mentioned[0] if mentioned else data.context_competition
+        return {"read_tool": edit.action, "competition": comp, "name": NAMES[ids[0]] if ids else None}
     if edit.action == "clarify" or re.search(
         r"\b(not|never|don't|dont|except|excluding|leave|out|add|either|or|but|cancel|remove|reminders?|follow|category|group projects|no)\b", text
     ):

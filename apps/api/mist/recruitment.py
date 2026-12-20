@@ -811,6 +811,9 @@ def ask_recruitment(data: AtlasQuestion, request: Request, user=Depends(require(
     if interpreted is None and (planner == "mock" or actions):
         from .gemini_conversation_mock import apply_mock
         interpreted = apply_mock(data.question, data.context_competition, fixtures=not actions)
+    if isinstance(interpreted, dict) and "read_tool" in interpreted:
+        from .recruitment_queries import lookup
+        return {**lookup(db, data.event_year, interpreted), **planner_status}
     if isinstance(interpreted, dict):
         return {**interpreted, **planner_status}
     intent = interpreted or atlas_intent.parse_request(data.question, data.context_competition)

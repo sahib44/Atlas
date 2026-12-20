@@ -215,3 +215,22 @@ def test_time_corrections_are_scoped(client, semantic, prior, question, fragment
         "context_candidates": ["candidate_b", "candidate_a"], "pending_clock": prior}))
     assert result.get("requested_time") == expected
     assert result.get("timing_only") if expected else result.get("clarify_only")
+
+
+@pytest.mark.parametrize("question,action,comp,aliases,expected", [
+    ("whos for short film again?", "read_roster", "Short Film", [], "do you mean approved"),
+    ("who is approved for short film", "read_approved", "Short Film", [], "Jo Sample"),
+    ("who is confirmed for short film", "read_confirmed", "Short Film", [], "(0): none"),
+    ("which judges are eligible for short film", "read_eligible", "Short Film", [], "Sam Sample"),
+    ("how many slots are open for short film", "read_openings", "Short Film", [], "3 open"),
+    ("have we contacted Jo Sample already", "read_history", "", ["candidate_b"], "No delivered first wave recorded for Jo Sample"),
+    ("what templates do we send to new judges again?", "read_templates", "", [], "first-wave invitation templates"),
+    ("who is approved for short film", "first_wave", "Short Film", [], "Which would you like"),
+])
+def test_readonly_questions(client, semantic, question, action, comp, aliases, expected):
+    before = outreach_state()
+    respond(semantic, action, competition=comp, candidates=aliases)
+    answer = ask(client, question, candidates=["candidate_a"])
+    assert expected in answer["read_answer"] and "matched" not in answer
+    sent(semantic)
+    assert outreach_state() == before

@@ -9,3 +9,7 @@ Leave competition empty when unchanged. Leave time empty and candidates empty un
 If awaiting is ambiguous or needs_date, a standalone AM/PM or day reply is a change_time. Copy just that literal reply into time. Do not omit a meridiem or reinterpret a day. Never select someone whom the organizer excludes.
 
 A day can be embedded in a conversational reply (“lets do that for today please” → change_time, time="today"). Copy only the newly stated calendar or clock fragment; Atlas merges it with the existing preview. The tournament timezone is Eastern.
+
+Information requests are not edits. Choose read_approved (approved nominations), read_confirmed (assigned judges), read_eligible (may receive a first wave), read_roster (unspecified roster status), read_openings (remaining first-wave capacity), read_history (delivered first-wave invitations), or read_templates (available first-wave email templates). Never choose approved_group or first_wave merely because a question mentions judges or email. Copy literal synthetic candidate aliases for history only. The server looks up and renders results locally without calling you again. No facts, names, or answer text should be generated.
+
+Architecture: use the native read-only toolkit for live roster, capacity, and send-history facts. Versioned retrieval with citations is a future option for rulebook prose and template guidance, not a substitute for querying current records. Only expose the same scoped toolkit over MCP if we need external clients; do not add a second agent or use MCP as an authorization mechanism.

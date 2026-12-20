@@ -25,6 +25,7 @@ friday saturday sunday morning afternoon evening night later earlier am pm et ea
 same proposed suggestion accept confirm back better rather like
 pls plz alright maybe hows how's bout late early push bump shift
 ready down give run grab new old one two three both either other than leave
+whos who's confirmed roster slots spots openings capacity many templates invited emailed history list look tell there
 suggested slot timing sendin outta startin
 """.split())
 _TOKEN = re.compile(

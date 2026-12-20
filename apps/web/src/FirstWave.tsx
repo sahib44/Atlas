@@ -168,6 +168,7 @@ function AtlasPanel({year, user, open, close, newChat}: {
 }) {
   const {pathname, key: routeKey} = useLocation();
   const navigate = useNavigate();
+  const [lookupChoices, setLookupChoices] = useState<string[]>([]);
   const [answer, setAnswer] = useState<Awaited<ReturnType<typeof askWorkspace>>>();
   const [input, setInput] = useState("");
   const [result, setResult] = useState<Wave>();
@@ -269,6 +270,7 @@ function AtlasPanel({year, user, open, close, newChat}: {
       const reply = error ? "Couldn’t complete this request." : answer?.text || summary || "Needs clarification";
       setHistory(turns => [...turns.slice(-29), {question, reply}]);
     }
+    setLookupChoices([]);
     setQuestion(message);
     setAnswer(undefined);
     setError(undefined);
@@ -311,7 +313,7 @@ function AtlasPanel({year, user, open, close, newChat}: {
         }
       }
       if (!invitations) throw new Error("Invitations require campaign access and the active 2027 tournament.");
-      type Reply = Wave | {unsupported: true} | {clarify_only: true} | {accept_proposal: true} | (TimeNote & {timing_only: true});
+      type Reply = Wave | {read_answer: string; template_competitions?: string[]; read_choices?: string[]} | {unsupported: true} | {clarify_only: true} | {accept_proposal: true} | (TimeNote & {timing_only: true});
       const wave = await api<Reply & PlannerInfo>("/recruitment/ask", "POST", {
         question: turn, event_year: year, owner_id: user.id, context_competition: result?.competition,
         ...(semantic && {
@@ -320,6 +322,13 @@ function AtlasPanel({year, user, open, close, newChat}: {
           pending_morning: timing?.status === "late",
         }),
       }, request.signal);
+      if ("read_answer" in wave) {
+        setLookupChoices(wave.read_choices ?? []);
+        const subjects = (wave.template_competitions ?? []).map(c => invitation(c, year)?.subject).filter(Boolean);
+        setPlanner({outreach_planner: wave.outreach_planner, gemini_usage: wave.gemini_usage});
+        setAnswer({text: [wave.read_answer, ...subjects].join(" ")});
+        return;
+      }
       setMissing(undefined);
       setPlanner({outreach_planner: wave.outreach_planner, gemini_usage: wave.gemini_usage});
       if ("accept_proposal" in wave) {
@@ -400,6 +409,7 @@ function AtlasPanel({year, user, open, close, newChat}: {
           {question && <p className="atlas-question">{question}</p>}
           {busy && <p>Checking…</p>}
           <ErrorBox error={error} />
+          {lookupChoices.map(choice => <button key={choice} type="button" onClick={() => suggest(choice)}>{choice}</button>)}
           {answer && <p>{answer.text}
             {answer.link && <Link to={answer.link} onClick={close}>{answer.label}</Link>}</p>}
           {!!waiting.length && <div>
